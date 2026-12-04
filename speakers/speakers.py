@@ -132,6 +132,8 @@ def song_links(ids):
 
 
 def check_link(name):
+    """(song id, mode) for a good link; "expired" for a genuine one past its
+    12 hours; None for anything else."""
     parts = name.split(".")
     if len(parts) != 5:
         return None
@@ -141,8 +143,47 @@ def check_link(name):
     if not hmac.compare_digest(sig, _sig(f"{sid}.{mode}.{exp}")):
         return None
     if int(exp) < time.time():
-        return None
+        return "expired"
     return sid, mode
+
+
+# A Sonos left paused on one of our songs past the link's 12 hours keeps
+# asking for it, about once a second, for as long as it sits there (seen
+# 2026-12-04: a day and a half, ~1 request/s, half the public edge's
+# traffic). Nothing else will ever end that, so the speaker stuck on the
+# expired link gets its queue cleared, as if someone pressed Clear Queue.
+# Only a speaker that is NOT playing: one playing a long queue whose next song
+# went stale just skips it, and stopping its music would be worse.
+STALE_RETRY = 300          # look at the same dead link at most every 5 minutes
+_stale_seen = {}
+_stale_lock = threading.Lock()
+
+
+def clear_stale(name):
+    now = time.time()
+    with _stale_lock:
+        if _stale_seen.get(name, 0) > now:
+            return
+        _stale_seen[name] = now + STALE_RETRY
+        for k in [k for k, t in _stale_seen.items() if t < now]:
+            del _stale_seen[k]
+    threading.Thread(target=_clear_stale, args=(name,), daemon=True).start()
+
+
+def _clear_stale(name):
+    for sp, host in SPEAKER_HOSTS.items():
+        try:
+            uri = _tag(_soap(host, "AVTransport", "GetPositionInfo"), "TrackURI") or ""
+            if not uri.endswith("/speakers/audio/" + name):
+                continue
+            transport = _tag(_soap(host, "AVTransport", "GetTransportInfo"), "CurrentTransportState")
+            if transport in ("PLAYING", "TRANSITIONING"):
+                return
+            _soap(host, "AVTransport", "RemoveAllTracksFromQueue")
+            log(f"cleared {sp}'s queue: left paused on an expired song link")
+            return
+        except Exception as e:
+            log(f"checking {sp} for an expired queue failed: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +484,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---- song links (fetched by the speakers from PUBLIC_BASE) ----
 
     def audio(self, head):
-        link = check_link(self.path.rsplit("/", 1)[-1].split("?")[0])
+        name = self.path.rsplit("/", 1)[-1].split("?")[0]
+        link = check_link(name)
+        if link == "expired":
+            clear_stale(name)
+            return self.deny()
         if not link:
             return self.deny()
         sid, mode = link
