@@ -42,6 +42,7 @@ import * as scores from './scores.js';
 import { Pause } from './pause.js';
 import { canvasFont as font, runCanvas, store } from './util.js';
 import { newBodies } from './bodies.js';
+import { pinballSave, PINBALL_TABLES, PINBALL_BALLS, pinballOpen, lockText } from './pinball-menu.js';
 
 const ID = 'pinball';               // the score board's name for it
 const TH = 1.8;                     // table height (width is 1)
@@ -220,9 +221,11 @@ const M = {
 // flipper. Clearances: a ball (0.05 across) passes anywhere there's 0.06
 // between two things, and can't get into anything narrower than 0.05; a
 // moon's orbit is kept tight enough to its planet that no ball fits between.
+// Names and unlock points live in pinball-menu.js (the menus need them
+// without loading the game); merged back here by id.
 const TABLES = [
   {
-    id: 'run', name: 'Star Run', need: 0,
+    id: 'run',
     ramps: [RAMP_L],
     bumpers: [[0.32, 0.5, BUMPER_R], [0.6, 0.5, BUMPER_R], [0.46, 0.68, BUMPER_R]],
     moons: [],
@@ -239,7 +242,7 @@ const TABLES = [
   {
     // A planet with a moon going round it in the middle, two bumpers beside
     // them, the ramp on the right.
-    id: 'nebula', name: 'Nebula', need: 200_000,
+    id: 'nebula',
     ramps: [RAMP_R],
     bumpers: [[0.46, 0.56, 0.06], [0.18, 0.44, BUMPER_R], [0.74, 0.44, BUMPER_R]],
     moons: [{ cx: 0.46, cy: 0.56, orbit: 0.14, r: 0.04, w: 1.3, a0: 0 }],
@@ -256,7 +259,7 @@ const TABLES = [
   {
     // A star with two moons going round it, both ramps crossing over the
     // top, and the black hole in the middle where center shots go.
-    id: 'horizon', name: 'Event Horizon', need: 500_000,
+    id: 'horizon',
     ramps: [RAMP_L, RAMP_R],
     bumpers: [[0.46, 0.56, 0.06]],
     moons: [
@@ -273,7 +276,7 @@ const TABLES = [
       lane: ['#ffb347', '#3a2410'], hole: '#ff7a3c', target: ['#7fe0f0', '#2b8fa3', '127,224,240'],
     },
   },
-];
+].map((t) => ({ ...PINBALL_TABLES.find((x) => x.id === t.id), ...t }));
 
 // A table's walls, ramp paths and targets, worked out once.
 function build(def) {
@@ -299,35 +302,17 @@ const table = (i) => { if (!BUILT.has(i)) BUILT.set(i, build(TABLES[i])); return
 //
 // Looks only. `trail` leaves a fading tail (an rgb triple), `glow` a halo,
 // `craters` dark spots.
-const BALL_STYLES = [
-  { id: 'steel', name: 'Steel', need: 0, light: '#ffffff', dark: '#8a90ab' },
-  { id: 'moon', name: 'Moon Rock', need: 50_000, light: '#eceef3', dark: '#5f626e', craters: true },
-  { id: 'mars', name: 'Red Planet', need: 125_000, light: '#ffc09a', dark: '#9c3518' },
-  { id: 'comet', name: 'Comet', need: 300_000, light: '#ffffff', dark: '#4fb6e8', trail: '150,220,255' },
-  { id: 'sun', name: 'Sun', need: 700_000, light: '#fffbe0', dark: '#ff8a1f', glow: true, trail: '255,170,60' },
-];
 
 // ---------- what's kept on the phone ----------
 //
 // {points: every game's score added up, ball: the one in use, best: per table}.
 // Points start from the best score already on the phone, so games played
 // before tables and balls existed still count for something.
-const SAVE_KEY = 'fp.pinball.save';
-export const pinballSave = {
-  load() {
-    let d = {};
-    try { d = JSON.parse(store.get(SAVE_KEY, '{}')) || {}; } catch { /* start over */ }
-    return { points: scores.localBest(ID), ball: 'steel', best: {}, ...d };
-  },
-  save(d) { store.set(SAVE_KEY, JSON.stringify(d)); },
-};
-const isOpen = (thing) => pinballSave.load().points >= thing.need;
-export const PINBALL_TABLES = TABLES;
-export const PINBALL_BALLS = BALL_STYLES;
-export { isOpen as pinballOpen };
-
-// What a locked one shows in the menu: "Locked · 200k".
-export const lockText = (thing) => `Locked · ${thing.need >= 1e6 ? thing.need / 1e6 + 'M' : thing.need / 1000 + 'k'}`;
+// Saves, unlocks and names: pinball-menu.js, so the menus don't load the
+// game (0.35.2). Re-exported for anything that still asks here.
+const BALL_STYLES = PINBALL_BALLS;
+const isOpen = pinballOpen;
+export { pinballSave, PINBALL_TABLES, PINBALL_BALLS, pinballOpen, lockText };
 
 // Where (x, y) touches segment s, pushed out: the outward normal, or null.
 function touchSeg(b, s, r = R) {

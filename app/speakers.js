@@ -78,7 +78,7 @@ class SpeakerPlayer extends Emitter {
   save() {
     const keep = (x) => ({
       Id: x.Id, Name: x.Name, AlbumArtist: x.AlbumArtist, Artists: x.Artists, Album: x.Album,
-      AlbumId: x.AlbumId, RunTimeTicks: x.RunTimeTicks, HasLyrics: x.HasLyrics,
+      AlbumId: x.AlbumId, AlbumPrimaryImageTag: x.AlbumPrimaryImageTag, RunTimeTicks: x.RunTimeTicks, HasLyrics: x.HasLyrics,
     });
     store.set(SAVE_KEY, JSON.stringify({
       lead: this.speaker, members: this.members, queue: this.queue.map(keep),

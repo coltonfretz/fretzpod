@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.35.1';
+export const VERSION = '0.35.2';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -306,10 +306,19 @@ export const artistOf = (item) => item.AlbumArtist || item.Artists?.[0] || '';
 
 // Album art needs no token. Offline it's the copy saved with the songs
 // (one size, 600, scaled by the page).
+//
+// With the image's tag (which changes when the picture does), Jellyfin lets
+// the phone keep a cover for a year. Without it, it says "public" plus an Age
+// of however long ago the file changed, so every cover is stale on arrival
+// and asked about again each time it's shown (0.35.2: ~2,500 304s a day from
+// one player). Lists fetched with EnableImages=false (Cover Flow's) have no
+// tag and stay as before.
 export function artUrl(item, size) {
-  const id = item.Type === 'MusicAlbum' ? item.Id : (item.AlbumId || item.Id);
+  const album = item.Type !== 'MusicAlbum' && item.AlbumId;
+  const id = album ? item.AlbumId : item.Id;
   if (OFFLINE) return `/local/art/${id}`;
-  return `${JF}/Items/${id}/Images/Primary?fillWidth=${size}&fillHeight=${size}&quality=90`;
+  const tag = album ? item.AlbumPrimaryImageTag : item.ImageTags?.Primary;
+  return `${JF}/Items/${id}/Images/Primary?fillWidth=${size}&fillHeight=${size}&quality=90${tag ? `&tag=${tag}` : ''}`;
 }
 const SAVED_ART = 600;
 

@@ -28,9 +28,9 @@
 import { store, el } from './util.js';
 import { getSession, JF, BYOS } from './api.js';
 import site from './config.js';
-import { pinballSave } from './pinball.js';
-import { golfSave, SHOP } from './golf.js';
-import { fishSave } from './fishing.js';
+import { pinballSave } from './pinball-menu.js';
+import { golfSave, SHOP } from './golf-menu.js';
+import { fishSave } from './fishing-menu.js';
 
 const golfCoinsEver = () => {
   const d = golfSave.load();

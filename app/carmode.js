@@ -326,7 +326,7 @@ export class CarMode {
       const art = el('div', 'car-art');
       const img = el('img');
       img.alt = '';
-      img.src = api.artUrl(item, 400);
+      img.src = api.artUrl(item, 512);   // 512 like the lock screen (player.js): one download
       img.addEventListener('error', () => img.classList.add('missing'));
       const heart = el('div', 'car-heart', '♥');
       art.append(img, heart);

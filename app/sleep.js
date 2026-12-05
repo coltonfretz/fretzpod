@@ -129,7 +129,7 @@ export class Sleep {
     if (!item || item.Id === this.songId) return;
     this.songId = item.Id;
     this.art.classList.remove('missing');
-    this.art.src = api.artUrl(item, 500);
+    this.art.src = api.artUrl(item, 512);   // 512 like the lock screen (player.js): one download
     this.title.textContent = item.Name;
     this.artist.textContent = api.artistOf(item);
   }

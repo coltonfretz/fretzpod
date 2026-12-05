@@ -7,9 +7,9 @@
 import * as api from './api.js';
 import { settings, repeatMode } from './settings.js';
 import { el, fmt, log, logLines, prettyGenre, canVibrate, repeatIcon, setRepeatIcon } from './util.js';
-import { StarPinball, PINBALL_TABLES, PINBALL_BALLS, pinballSave, pinballOpen, lockText } from './pinball.js';
+import { PINBALL_TABLES, PINBALL_BALLS, pinballSave, pinballOpen, lockText } from './pinball-menu.js';
 import { goldProgress, goldId, bodyOpen } from './bodies.js';
-import { Fishing, FISH_SPOTS, FISH_LURES, FISH_KINDS, fishSave, fishOpen, fishLockText } from './fishing.js';
+import { FISH_SPOTS, FISH_LURES, FISH_KINDS, fishSave, fishOpen, fishLockText } from './fishing-menu.js';
 import * as scores from './scores.js';
 import * as update from './update.js';
 import * as phone from './phone.js';
@@ -17,11 +17,24 @@ import { streamType } from './player.js';
 import { Eq, EQ_WORKS, BANDS, GAIN_MAX, customGains, setCustomGains } from './eq.js';
 import { listSpeakers } from './speakers.js';
 import { HOLD_MS, HOLD_REPEAT_MS } from './wheel.js';
-import { Tv, tvData } from './tv.js';
-import { Golf, SHOP, golfSave, shopPick, courseOpen } from './golf.js';
+import { tvData } from './tv-data.js';
+import { SHOP, golfSave, shopPick, courseOpen } from './golf-menu.js';
 import { COURSES } from './golf-holes.js';
 import { CoverFlow } from './coverflow.js';
 import { TIMER_CHOICES } from './alarms.js';
+
+// The games and the TV screen load the first time one is opened (0.35.2):
+// ~140 KB of code the start-up used to parse and run for nothing. The
+// menus use the small *-menu.js / tv-data.js modules. One at a time, so a
+// double press doesn't open two.
+let opening = false;
+function openLazy(ui, load) {
+  if (opening) return;
+  opening = true;
+  load().then((screen) => ui.push(screen))
+    .catch((e) => log(`couldn't open: ${e.message}`))
+    .finally(() => { opening = false; });
+}
 
 const ROWS = 8;            // like the iPod Classic's 320x240 screen
 const PAGE = 100;
@@ -1364,7 +1377,7 @@ export class UI {
         rows: chs.map((ch, i) => ({
           label: `${ch.number}  ${ch.name}`,
           sub: tvData.now(ch),
-          select: (ui) => ui.push(new Tv(i, { player: ui.player, feedback: () => ui.wheel.feedback() })),
+          select: (ui) => openLazy(ui, () => import('./tv.js').then(({ Tv }) => new Tv(i, { player: ui.player, feedback: () => ui.wheel.feedback() }))),
         })),
         total: chs.length,
       })),
@@ -1412,7 +1425,7 @@ export class UI {
             const b = pinballSave.load().best[t.id];
             return b ? `Best ${b.toLocaleString()}` : '';
           },
-          select: (ui) => { if (pinballOpen(t)) ui.push(new StarPinball(i, () => ui.wheel.feedback())); },
+          select: (ui) => { if (pinballOpen(t)) openLazy(ui, () => import('./pinball.js').then(({ StarPinball }) => new StarPinball(i, () => ui.wheel.feedback()))); },
         })),
       ],
     });
@@ -1468,7 +1481,7 @@ export class UI {
             const log = fishSave.load().log, kinds = FISH_KINDS.filter((f) => f.spot === s.id);
             return `${kinds.filter((f) => log[f.id]).length} / ${kinds.length}`;
           },
-          select: (ui) => { if (fishOpen(s)) ui.push(new Fishing(i, () => ui.wheel.feedback(), () => ui.wheel.bite())); },
+          select: (ui) => { if (fishOpen(s)) openLazy(ui, () => import('./fishing.js').then(({ Fishing }) => new Fishing(i, () => ui.wheel.feedback(), () => ui.wheel.bite()))); },
         })),
       ],
     });
@@ -1534,7 +1547,7 @@ export class UI {
           const b = golfSave.load().best[c.id];
           return b ? `Best ${b}` : '';
         },
-        select: (ui) => { if (courseOpen(i)) ui.push(new Golf(i, (press) => ui.wheel.feedback(press))); },
+        select: (ui) => { if (courseOpen(i)) openLazy(ui, () => import('./golf.js').then(({ Golf }) => new Golf(i, (press) => ui.wheel.feedback(press)))); },
       })),
     });
   }
