@@ -2071,7 +2071,8 @@ export class UI {
       if (s.running) return `${(s.done || 0).toLocaleString()} of ${(s.total || 0).toLocaleString()}`;
       if (s.state === 'failed') return 'Failed';
       if (s.state === 'stopped') return 'Paused';
-      return s.last ? ago(s.last) + (s.failed ? ` · ${s.failed} failed` : '') : 'Never';
+      // held: songs Jellyfin stopped listing, kept until a second sync agrees (Sync.java pass).
+      return s.last ? ago(s.last) + (s.failed ? ` · ${s.failed} failed` : '') + (s.held ? ` · ${s.held} kept` : '') : 'Never';
     };
     const list = new List('Phone Library', {
       rows: [
@@ -2082,6 +2083,7 @@ export class UI {
           label: 'Sync Now',
           select: (ui) => {
             if (i.sync?.state === 'failed' && i.sync.error) log(`last sync failed: ${i.sync.error}`);
+            if (i.sync?.held) log(`sync kept ${i.sync.held} songs Jellyfin no longer lists; another sync that agrees removes them`);
             ui.toast(api.syncNow() ? 'Syncing on Wi-Fi' : "Couldn't start the sync");
           },
         },
