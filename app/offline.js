@@ -7,8 +7,17 @@
 // Sorting follows Jellyfin's SortName closely enough for lists and the
 // letter jump: case folded, a leading "the", "a" or "an" dropped.
 
-const sortName = (s) => (s || '').toLowerCase().replace(/^(the|a|an)\s+/, '').trim();
-const byName = (a, b) => sortName(a.Name).localeCompare(sortName(b.Name));
+// Sort keys are worked out once per name, and compared with one collator
+// (same order as localeCompare): a 9,700-song library sorts its songs,
+// albums and artists every time it's built (0.35.1).
+const sortKeys = new Map();
+const sortName = (s) => {
+  let k = sortKeys.get(s);
+  if (k === undefined) { k = (s || '').toLowerCase().replace(/^(the|a|an)\s+/, '').trim(); sortKeys.set(s, k); }
+  return k;
+};
+const collate = new Intl.Collator().compare;
+const byName = (a, b) => collate(sortName(a.Name), sortName(b.Name));
 const page = (list, start = 0, limit) => ({
   Items: limit === undefined || limit === null ? list.slice(start) : list.slice(start, start + limit),
   TotalRecordCount: list.length,
@@ -79,7 +88,7 @@ export class Local {
   artistSongs(id) { return page(this.artistAlbumList(id).flatMap((al) => al.songs)); }
   genreAlbums(id) {
     return page(this.albumList.filter((al) => al.genres.has(id))
-      .sort((a, b) => sortName(a.AlbumArtist).localeCompare(sortName(b.AlbumArtist)) || byName(a, b)).map(Local.bare));
+      .sort((a, b) => collate(sortName(a.AlbumArtist), sortName(b.AlbumArtist)) || byName(a, b)).map(Local.bare));
   }
   playlists() {
     const list = Object.entries(this.playlistMap)

@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.35.0';
+export const VERSION = '0.35.1';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -344,9 +344,21 @@ let stored = new Set();
 try { if (NATIVE) stored = new Set(JSON.parse(NATIVE.libraryIds())); } catch { stored = new Set(); }
 export const isStored = (id) => stored.has(id);
 // The sync adds songs in the background, so the list is read again on
-// coming back to the app and before going offline.
+// coming back to the app and before going offline: only if the phone says it
+// changed (libraryVersion, 0.35.1). Reading it lists ~19,000 files, and
+// dropping `local` meant rebuilding the whole offline library on the next
+// browse; both used to happen on every return to the app.
+let storedVersion = null;
+try { if (NATIVE?.libraryVersion) storedVersion = NATIVE.libraryVersion(); } catch { /* read every time */ }
 function reloadStored() {
-  try { if (NATIVE) { stored = new Set(JSON.parse(NATIVE.libraryIds())); local = null; } } catch { /* keep the old list */ }
+  try {
+    if (!NATIVE) return;
+    const v = NATIVE.libraryVersion ? NATIVE.libraryVersion() : null;
+    if (v !== null && v === storedVersion) return;
+    stored = new Set(JSON.parse(NATIVE.libraryIds()));
+    storedVersion = v;
+    local = null;
+  } catch { /* keep the old list */ }
 }
 if (NATIVE) document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadStored(); });
 export const storedCount = () => { reloadStored(); return stored.size; };
@@ -438,8 +450,9 @@ async function localJson(path) {
   return res.json();
 }
 
-// Stored songs with their details, sorted like an iPod: artist, album,
-// disc, track. For playing with Jellyfin out of reach.
+// Stored songs with their details, for playing with Jellyfin out of reach.
+// Unsorted: Local sorts what it needs (it re-sorted this anyway; the sort
+// here cost ~100 ms of a frozen wheel per build on 9,700 songs).
 // Stored songs' items in the order of ids (Android Auto's picks, main.js),
 // from the offline library's lookup (lib(), kept until the stored list
 // changes) rather than reading every item again for each pick.
@@ -451,12 +464,7 @@ export function storedItems(ids) {
 export function storedSongs() {
   let list = [];
   try { list = NATIVE ? JSON.parse(NATIVE.libraryItems()) : []; } catch { list = []; }
-  const key = (s) => [artistOf(s).toLowerCase(), (s.Album || '').toLowerCase()];
-  return list.filter((s) => stored.has(s.Id)).sort((a, b) => {
-    const [ra, la] = key(a), [rb, lb] = key(b);
-    return ra.localeCompare(rb) || la.localeCompare(lb)
-      || (a.ParentIndexNumber || 0) - (b.ParentIndexNumber || 0) || (a.IndexNumber || 0) - (b.IndexNumber || 0);
-  });
+  return list.filter((s) => stored.has(s.Id));
 }
 
 // Basic mode (player.js): a plain <audio src>, which can't send headers, so
