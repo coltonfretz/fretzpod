@@ -32,6 +32,7 @@ const TOPUP = 25;      // added when the speaker gets within LOW songs of the en
 const LOW = 5;
 const SAVE_KEY = 'fp.speakers';
 const MAX_ADD = 60;    // songs per add request (speakers.py MAX_ITEMS)
+const ADD_LIMIT_MS = 65000;   // an add answers once its songs are in (nginx allows 60 s)
 const LINK_LIFE_MS = 11 * 3600e3;   // song links last 12 h (speakers.py); reload before then
 const GRACE_MS = 15000;             // after a load, the speaker may still show its old track
 const REGROUP_MS = 8000;            // after a join or leave here, Sonos needs a moment to catch up
@@ -156,12 +157,30 @@ class SpeakerPlayer extends Emitter {
     // only puts its first MAX_ADD next.
     if (inWindow) items = items.slice(0, MAX_ADD);
     this.queue.splice(at, 0, ...items);
-    if (inWindow) {
-      this.sent += items.length;
-      call('add', { speaker: this.speaker.id, ids: items.map((x) => x.Id), next: true })
-        .catch((e) => log(`speaker add: ${e.message}`));
-    }
     this.save();
+    if (!inWindow) return;
+    // Counted when the speaker says they're in (speakers.py add answers with
+    // how many). Any that didn't make it move to just past what the speaker
+    // holds, so topUp() sends them next instead of the list and speaker
+    // disagreeing about what comes after this song.
+    // topUp() waits (growing) until these are counted, or it would read the
+    // window before them and send a song the speaker already has.
+    const loaded = this.loadedAt;
+    this.growing = true;
+    call('add', { speaker: this.speaker.id, ids: items.map((x) => x.Id), next: true }, AbortSignal.timeout(ADD_LIMIT_MS))
+      .then((r) => r.added ?? items.length, (e) => { log(`speaker add: ${e.message}`); return 0; })
+      .then((n) => {
+        if (this.loadedAt !== loaded) return;   // a new Play replaced the queue meanwhile
+        const missed = items.slice(n);
+        if (missed.length) {
+          const from = this.queue.indexOf(missed[0]);
+          if (from >= 0) this.queue.splice(from, missed.length);
+          this.queue.splice(this.base + this.sent + n, 0, ...missed);
+        }
+        this.sent += n;
+        this.save();
+      })
+      .finally(() => { this.growing = false; });
   }
 
   playLater(items) {
@@ -441,9 +460,16 @@ class SpeakerPlayer extends Emitter {
     }
     const more = this.queue.slice(end, end + TOPUP).map((s) => s.Id);
     if (!more.length) return;
-    this.sent += more.length;
+    // One top-up at a time; counted only as the speaker confirms them, so a
+    // failed one is simply tried again on a later tick.
+    this.growing = true;
+    const loaded = this.loadedAt;
+    try {
+      const r = await call('add', { speaker: this.speaker.id, ids: more }, AbortSignal.timeout(ADD_LIMIT_MS));
+      if (this.loadedAt === loaded) this.sent += r.added ?? more.length;
+    } catch (e) { log(`speaker add: ${e.message}`); }
+    this.growing = false;
     this.save();
-    call('add', { speaker: this.speaker.id, ids: more }).catch((e) => log(`speaker add: ${e.message}`));
   }
 }
 

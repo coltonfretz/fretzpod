@@ -236,20 +236,39 @@ def _current(speaker, gen):
         return _gen.get(speaker) == gen
 
 
+# One queue change at a time per speaker (2026-12-05, after a review). The
+# server answers requests on threads, so two Plays close together (or a Play and
+# a top-up) could clear and fill the queue interleaved, a mix of both lists. Every
+# change to a queue holds its speaker's lock: Play while it clears and loads,
+# the background fill for the whole fill (a newer Play bumps the generation, so
+# the fill gives way at the next song), each add for its songs.
+_locks = {}
+
+
+def _lock(speaker):
+    with _gen_lock:
+        return _locks.setdefault(speaker, threading.Lock())
+
+
 def _add(speaker, link):
     ha_service("media_player", "play_media", entity_id=speaker, media_content_id=link,
                media_content_type="music", enqueue="add")
 
 
 def _add_rest(speaker, links, gen):
-    for link in links:
-        if not _current(speaker, gen):
-            return
-        try:
-            _add(speaker, link)
-        except Exception as e:
-            log(f"adding to queue failed: {e}")
-            return
+    """Appends links in order; returns how many made it (for /add's answer)."""
+    n = 0
+    with _lock(speaker):
+        for link in links:
+            if not _current(speaker, gen):
+                break
+            try:
+                _add(speaker, link)
+            except Exception as e:
+                log(f"adding to queue failed: {e}")
+                break
+            n += 1
+    return n
 
 
 def play(speaker, ids, start, offset, alone=False):
@@ -261,30 +280,35 @@ def play(speaker, ids, start, offset, alone=False):
     follower would hand the songs to its lead)."""
     gen = _bump(speaker)
     links = song_links(ids)
-    if alone:
-        ha_service("media_player", "unjoin", entity_id=speaker)
-    ha_service("media_player", "clear_playlist", entity_id=speaker)
-    for link in links[:start + 1]:
-        _add(speaker, link)
-    # play_queue counts from 0 (it's SoCo's play_from_queue underneath).
-    ha_service("sonos", "play_queue", entity_id=speaker, queue_position=start)
-    if offset > 2:
-        # The speaker has to be playing the song before it can seek in it.
-        time.sleep(1.5)
-        try:
-            ha_service("media_player", "media_seek", entity_id=speaker, seek_position=offset)
-        except Exception as e:
-            log(f"seek after start failed: {e}")
+    with _lock(speaker):
+        if not _current(speaker, gen):
+            return   # a newer Play came in while this one waited; it wins
+        if alone:
+            ha_service("media_player", "unjoin", entity_id=speaker)
+        ha_service("media_player", "clear_playlist", entity_id=speaker)
+        for link in links[:start + 1]:
+            _add(speaker, link)
+        # play_queue counts from 0 (it's SoCo's play_from_queue underneath).
+        ha_service("sonos", "play_queue", entity_id=speaker, queue_position=start)
+        if offset > 2:
+            # The speaker has to be playing the song before it can seek in it.
+            time.sleep(1.5)
+            try:
+                ha_service("media_player", "media_seek", entity_id=speaker, seek_position=offset)
+            except Exception as e:
+                log(f"seek after start failed: {e}")
     threading.Thread(target=_add_rest, args=(speaker, links[start + 1:], gen), daemon=True).start()
 
 
 def add(speaker, ids, after_current=False):
-    gen = _gen.get(speaker, 0)
+    """Adds before answering and returns how many songs made it into the queue,
+    so the app counts only those (it used to count a request as all sent, and a
+    failure left it believing the speaker held songs it never got). Waits behind
+    a Play's background fill, so its songs land after them, in order."""
+    with _gen_lock:
+        gen = _gen.get(speaker, 0)
     links = song_links(ids)
-    if after_current:
-        threading.Thread(target=_add_next, args=(speaker, links, gen), daemon=True).start()
-        return
-    threading.Thread(target=_add_rest, args=(speaker, links, gen), daemon=True).start()
+    return (_add_next if after_current else _add_rest)(speaker, links, gen)
 
 
 # The DIDL-Lite SoCo builds for a plain link (add_uri_to_queue), which is what
@@ -306,23 +330,27 @@ def _add_next(speaker, links, gen):
     here (see state() below), so near a song change it would land a song off.
     The speaker is asked where it is instead, and given exact positions."""
     host = SPEAKER_HOSTS[speaker]
-    try:
-        track = int(_tag(_soap(host, "AVTransport", "GetPositionInfo"), "Track") or 0)
-    except Exception as e:
-        log(f"play next: couldn't read the speaker's place: {e}")
-        return
-    for k, link in enumerate(links):
-        if not _current(speaker, gen):
-            return
-        meta = escape(_DIDL.format(uri=escape(link)))
+    n = 0
+    with _lock(speaker):
         try:
-            _soap(host, "AVTransport", "AddURIToQueue",
-                  f"<EnqueuedURI>{escape(link)}</EnqueuedURI><EnqueuedURIMetaData>{meta}</EnqueuedURIMetaData>"
-                  f"<DesiredFirstTrackNumberEnqueued>{track + 1 + k}</DesiredFirstTrackNumberEnqueued>"
-                  "<EnqueueAsNext>0</EnqueueAsNext>")
+            track = int(_tag(_soap(host, "AVTransport", "GetPositionInfo"), "Track") or 0)
         except Exception as e:
-            log(f"play next: adding to queue failed: {e}")
-            return
+            log(f"play next: couldn't read the speaker's place: {e}")
+            return 0
+        for k, link in enumerate(links):
+            if not _current(speaker, gen):
+                break
+            meta = escape(_DIDL.format(uri=escape(link)))
+            try:
+                _soap(host, "AVTransport", "AddURIToQueue",
+                      f"<EnqueuedURI>{escape(link)}</EnqueuedURI><EnqueuedURIMetaData>{meta}</EnqueuedURIMetaData>"
+                      f"<DesiredFirstTrackNumberEnqueued>{track + 1 + k}</DesiredFirstTrackNumberEnqueued>"
+                      "<EnqueueAsNext>0</EnqueueAsNext>")
+            except Exception as e:
+                log(f"play next: adding to queue failed: {e}")
+                break
+            n += 1
+    return n
 
 
 # Reading state goes to the speaker itself, not HA. HA's copy of a Sonos runs
@@ -738,8 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                 ha_service("media_player", "unjoin", entity_id=sp)
                 return self.send_json(200, {"ok": True})
             if self.path == "/speakers/api/add" and ids:
-                add(sp, ids, bool(body.get("next")))
-                return self.send_json(200, {"ok": True})
+                return self.send_json(200, {"ok": True, "added": add(sp, ids, bool(body.get("next")))})
             if self.path == "/speakers/api/command" and body.get("cmd") in COMMANDS:
                 command(sp, body["cmd"], body.get("value") or 0)
                 return self.send_json(200, {"ok": True})
