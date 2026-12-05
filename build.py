@@ -30,7 +30,7 @@ business and stays out of the repo.
 no site, no server. The person types their own Jellyfin's address at
 sign-in (api.js BYOS). Everything lands in one folder, out_dir/www/
 (default build-app/), served by the app at its root: the app files plus
-vendor/ and guide/. No nginx config and no helpers of its own (Speakers,
+guide/ (not vendor/: TV loads hls.js from the site, tv.js loadHls). No nginx config and no helpers of its own (Speakers,
 High Scores); if site/site.json has android.url and helpers, the app uses
 that site's helpers while it's signed in to that site's Jellyfin.
 
@@ -111,7 +111,12 @@ for name in sorted(os.listdir(APP)):
     src = os.path.join(APP, name)
     if os.path.isfile(src):
         shutil.copy(src, html)
-shutil.copytree(os.path.join(APP, "vendor"), os.path.join(WEB, "vendor"))
+# Not in the app build (2026-12-05): hls.js was a quarter of the APK (189 KB
+# of ~730, against the ~760 KB a ConfigMap can serve), and TV, its only user,
+# needs this site's Tuner plugin and a connection anyway. The app loads it
+# from the site's helpers address instead (tv.js loadHls).
+if not APP_BUILD:
+    shutil.copytree(os.path.join(APP, "vendor"), os.path.join(WEB, "vendor"))
 # A folder of its own (served at /guide/), not part of the app's files: the
 # guide's pictures would crowd the app's ConfigMap toward its 1 MiB limit,
 # and the offline copy of the app (sw.js) has no need for them.

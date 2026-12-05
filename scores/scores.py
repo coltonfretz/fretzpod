@@ -104,11 +104,27 @@ _last = {}                # (user id, game or "name") -> time of their last chan
 def load():
     # Read fresh on every request rather than kept in memory: the file is a
     # few KB, and removing a fake score by hand then works without a restart.
-    try:
-        with open(DATA) as f:
-            d = json.load(f)
-    except FileNotFoundError:
-        d = {}
+    # A hand edit that breaks the JSON (2026-12-05, review): fall back to the
+    # copy save() keeps of the last good file, rather than failing every
+    # request, or reading it as empty and saving over everyone's scores.
+    d = None
+    for path in (DATA, DATA + ".good"):
+        try:
+            with open(path) as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                raise ValueError("not an object")
+            if path != DATA:
+                log(f"{DATA} doesn't read; using the last good copy (the next score saves over it)")
+            break
+        except FileNotFoundError:
+            d = {}
+            break
+        except ValueError as e:   # JSONDecodeError is one
+            log(f"{path}: {e}")
+            d = None
+    if d is None:
+        raise RuntimeError("no readable scores file")
     d.setdefault("users", {})
     for g in GAMES:
         d.setdefault(g, {})
@@ -122,6 +138,10 @@ def save(d):
     with open(tmp, "w") as f:
         json.dump(d, f, indent=1, sort_keys=True)
     os.replace(tmp, DATA)
+    # The last good file, for load() to fall back on.
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1, sort_keys=True)
+    os.replace(tmp, DATA + ".good")
 
 
 def record(d, uid):

@@ -13,6 +13,7 @@
 // can't be left out of the offline copy).
 const CACHE = 'fretzpod-shell-__BUILD__';
 const SHELL = ['./', ...'__SHELL__'.split(',')];
+const NET_WAIT_MS = 4000;
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -30,12 +31,19 @@ self.addEventListener('fetch', (e) => {
   // Speaker state, song links and the score boards are live; never keep or
   // serve copies.
   if (url.pathname.startsWith('/speakers/') || url.pathname.startsWith('/scores/')) return;
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
-        return res;
-      })
-      .catch(() => caches.match(e.request).then((hit) => hit || caches.match('index.html'))),
-  );
+  // The network gets NET_WAIT_MS before a saved copy is used instead
+  // (2026-12-05, review): a connection that's up but going nowhere (hotel
+  // Wi-Fi before its sign-in page, one bar) left the app's files waiting on
+  // fetches that take minutes to fail, so the app took that long to open.
+  // The late answer still refreshes the saved copy for next time.
+  const net = fetch(e.request).then((res) => {
+    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+    return res;
+  });
+  const saved = () => caches.match(e.request).then((hit) => hit || caches.match('index.html'));
+  const slow = new Promise((resolve) => setTimeout(resolve, NET_WAIT_MS))
+    .then(() => caches.match(e.request))
+    .then((hit) => hit || net);   // nothing saved: keep waiting for the network
+  e.waitUntil(net.catch(() => {}));
+  e.respondWith(Promise.race([net, slow]).catch(() => saved()));
 });

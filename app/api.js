@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.35.7';
+export const VERSION = '0.35.8';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -42,7 +42,7 @@ const sameServer = (a, b) => !!a && !!b && a.replace(/\/+$/, '') === b.replace(/
 const helperBase = () => !BYOS ? '/'
   : site.podHelpers && sameServer(JF, site.podHelpers.server) ? site.podHelpers.url.replace(/\/*$/, '/')
   : null;
-let HELPER_BASE = helperBase();
+export let HELPER_BASE = helperBase();   // exported for tv.js (hls.js in the app build)
 export let HELPERS = HELPER_BASE !== null;
 
 // Same storage keys as the phase 0 test page, so a sign-in there carries over.
@@ -584,13 +584,22 @@ export function setFavorite(id, on) {
   if (OFFLINE) {
     const q = favQueue();
     q[id] = on;
-    store.set('fp.favQueue', JSON.stringify(q));
+    store.set(favKey(), JSON.stringify(q));
     keepFavorite(id, on);
     return Promise.resolve(on);
   }
   return sendFavorite(id, on).then((v) => { keepFavorite(id, v); return v; });
 }
-const favQueue = () => { try { return JSON.parse(store.get('fp.favQueue', '{}')) || {}; } catch { return {}; } };
+// One queue per account (2026-12-05, review): with one shared queue, hearts
+// left from one person's offline listening went to whoever signed in next.
+// The old shared key goes to the first account that reads it (a player is
+// almost always one person's).
+const favKey = () => `fp.favQueue.${session?.userId || ''}`;
+function favQueue() {
+  const old = store.get('fp.favQueue');
+  if (old !== null && old !== undefined && session) { store.set(favKey(), old); store.del('fp.favQueue'); }
+  try { return JSON.parse(store.get(favKey(), '{}')) || {}; } catch { return {}; }
+}
 function keepFavorite(id, on) {
   if (!NATIVE) return;
   const ids = new Set(metaGet('favorites') || []);
@@ -603,7 +612,7 @@ async function sendFavQueue() {
   for (const [id, on] of Object.entries(q)) {
     try { await sendFavorite(id, on); delete q[id]; } catch (e) { log(`queued favorite: ${e.message}`); break; }
   }
-  store.set('fp.favQueue', JSON.stringify(q));
+  store.set(favKey(), JSON.stringify(q));
 }
 // ---------- the hold menu (ui.js) ----------
 

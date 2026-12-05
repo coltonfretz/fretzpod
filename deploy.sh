@@ -19,14 +19,21 @@ BUILD=$(mktemp -d)
 trap 'rm -rf "$BUILD"' EXIT
 python3 build.py "$SITE" "$BUILD"
 
+# Everything is built and checked before anything goes live (2026-12-05,
+# after a review: the APK size check used to run after the app's ConfigMaps
+# were already applied, so a failure left a half-deployed site). Each
+# ConfigMap is written to $BUILD/cm/ first, checked, dry-run on the server,
+# and only then applied.
+#
 # Server-side apply: a plain `kubectl apply` copies the whole ConfigMap into an
 # annotation capped at 256 KB, which app files will outgrow long before the
 # ConfigMap's own 1 MiB limit.
+mkdir -p "$BUILD/cm"
 cm() {
   local name=$1; shift
-  kubectl -n "$NS" create configmap "$name" "$@" --dry-run=client -o yaml \
-    | kubectl apply --server-side --force-conflicts -f -
+  kubectl -n "$NS" create configmap "$name" "$@" --dry-run=client -o yaml > "$BUILD/cm/$name.yaml"
 }
+fail() { echo "deploy: $*" >&2; exit 1; }
 cm fretzpod-app --from-file="$BUILD/html/"
 # --from-file=dir/ skips subfolders; vendor (hls.js) is its own ConfigMap.
 cm fretzpod-vendor --from-file="$BUILD/vendor/"
@@ -38,8 +45,11 @@ cm fretzpod-nginx --from-file=default.conf="$BUILD/default.conf"
 APK_INPUTS=()
 if [ -f dist/fretzpod.apk ] && [ -f dist/version.json ] \
    && python3 -c 'import json,sys; sys.exit(0 if (json.load(open(sys.argv[1])).get("android") or {}).get("url") else 1)' "$SITE/site.json"; then
-  # base64 in a ConfigMap (1 MiB): about 760 KB of APK at most.
-  [ "$(stat -c %s dist/fretzpod.apk)" -lt 760000 ] || { echo "dist/fretzpod.apk is too big for a ConfigMap"; exit 1; }
+  # The APK bundles the web app: one built before the last VERSION bump would
+  # hand players an older app than the page.
+  want=$(sed -n "s/^export const VERSION = '\(.*\)';/\1/p" app/api.js)
+  have=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' dist/version.json)
+  [ "$want" = "$have" ] || fail "dist/ holds the $have APK but app/api.js says $want: run android/build.sh first"
   cm fretzpod-apk --from-file=fretzpod.apk=dist/fretzpod.apk --from-file=version.json=dist/version.json
   APK_INPUTS=(dist/version.json)
 fi
@@ -47,11 +57,24 @@ DEPLOYS=(fretzpod)
 manifests=(-f "$SITE/fretzpod.yaml")
 for helper in speakers scores; do
   if [ -f "$SITE/$helper.yaml" ]; then
+    python3 -m py_compile "$helper/$helper.py" || fail "$helper/$helper.py doesn't compile"
     cm "fretzpod-$helper-code" --from-file="$helper/$helper.py"
     manifests+=(-f "$SITE/$helper.yaml")
     DEPLOYS+=("fretzpod-$helper")
   fi
 done
+# A ConfigMap holds at most 1 MiB (1,048,576 bytes of data; the YAML's base64
+# for the APK is 4/3 of it). Warn from 90%, refuse past 98%.
+for f in "$BUILD"/cm/*.yaml; do
+  n=$(stat -c %s "$f")
+  [ "$n" -lt 1027000 ] || fail "$(basename "$f" .yaml) is $n bytes, over a ConfigMap's 1 MiB"
+  [ "$n" -lt 943000 ] || echo "deploy: warning: $(basename "$f" .yaml) is $n bytes, $((n * 100 / 1048576))% of a ConfigMap's limit" >&2
+done
+kubectl apply --server-side --force-conflicts --dry-run=server -f "$BUILD/cm/" >/dev/null || fail "the server refused a ConfigMap (dry run); nothing changed"
+kubectl apply --dry-run=server "${manifests[@]}" >/dev/null || fail "the server refused a manifest (dry run); nothing changed"
+
+# All checked: now for real.
+kubectl apply --server-side --force-conflicts -f "$BUILD/cm/"
 kubectl apply "${manifests[@]}"
 
 # Restart only what changed: each pod template carries a hash of the files

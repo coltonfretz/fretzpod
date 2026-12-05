@@ -27,17 +27,24 @@ const BANNER_MS = 3500;
 const SWIPE_PX = 60;
 
 let hlsLoading = null;
-// hls.js is 600 KB, so it only loads the first time TV is opened.
+// hls.js is 600 KB, so it only loads the first time TV is opened. The Android
+// app doesn't carry it (build.py): there it comes from the site's helpers
+// address, which is where TV's Tuner plugin lives too. Without either, TV
+// falls back to the browser's own HLS playback, if it has one (tune()).
 function loadHls() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (!hlsLoading) {
-    hlsLoading = new Promise((resolve, reject) => {
+    const urls = ['vendor/hls.min.js'];
+    if (api.HELPER_BASE && api.HELPER_BASE !== '/') urls.push(`${api.HELPER_BASE}vendor/hls.min.js`);
+    const one = (src) => new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = 'vendor/hls.min.js';
-      s.onload = () => resolve(window.Hls);
-      s.onerror = () => { hlsLoading = null; reject(new Error('hls.js did not load')); };
+      s.src = src;
+      s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('hls.js did not load')));
+      s.onerror = () => { s.remove(); reject(new Error('hls.js did not load')); };
       document.head.append(s);
     });
+    hlsLoading = urls.reduce((p, src) => p.catch(() => one(src)), Promise.reject(new Error('start')))
+      .catch((e) => { hlsLoading = null; throw e; });
   }
   return hlsLoading;
 }
