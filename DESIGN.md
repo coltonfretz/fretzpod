@@ -32,7 +32,7 @@ phone ──► Fretzpod (nginx: static files, plus /speakers/ and /scores/api/ 
 
 Why: tested on an Android phone with the screen off, every approach that started a new song (a second player, swapping the source, either on the `ended` event or on a timer) stopped at the first song change. Once the screen is off, Android Chrome freezes a page that stops making sound, even for a moment, and won't start audio again until the screen is on. Only the continuous stream kept playing: three song changes in eleven minutes, locked, each within a second.
 
-- One stream means one format, so Jellyfin transcodes every song to AAC (320k, or 128k on Data saver). Gapless playback comes free.
+- One stream means one format, so Jellyfin transcodes every song to AAC (320k, or 128k on Data saver). Gapless playback comes almost free: the encoder silence AAC adds at each song edge (~55 ms) is trimmed as songs enter the stream (player.js trimEdges, 0.35.7).
 - About 90 s is kept buffered ahead of the playhead and anything older than 60 s behind is trimmed, so memory stays small however long it plays.
 - Skip, previous and seeking far back restart the stream at the new spot (allowed, since they're user actions).
 - **Play Next** (the hold menu) can't just slot a song into the queue: the next song is usually already fetched and sitting in the stream. So songs already in the stream after the current one are dropped, their audio is cut off the end of the stream, and the new next song is appended in their place. The song playing is never touched, so there's no gap. Chrome refuses to move where the next append lands while its parser is mid-song, so the parser is reset first.

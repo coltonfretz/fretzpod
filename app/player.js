@@ -68,6 +68,16 @@ const OFFLINE_WAIT_MAX = 30000;   // ms between tries while the server can't be 
 // a 10-minute song at 256 kbps, ~115 MB for an hour-long mix.
 const CHUNK_CAP = 16 * 1024 * 1024;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Gapless (0.35.7). Every song Jellyfin transcodes to AAC starts with the
+// encoder's priming silence and ends padded to a whole frame: measured on the
+// phone's copies, 2048 samples (46 ms at 44.1 kHz) in front and 7-30 ms behind.
+// Raw AAC carries no note of either, so in one continuous stream every song
+// change had ~55 ms of silence: a hiccup on albums whose songs run together
+// (good kid, m.A.A.d city's Sherane into Bitch, Don't Kill My Vibe). Each song
+// now goes in with the priming cut off at its start (appendWindowStart) and the
+// padding cut off at its known length (appendWindowEnd, from RunTimeTicks).
+const PRIMING_SAMPLES = 2048;
+const ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
 export class Player extends Emitter {
   // opts.bitrate(): bits/s to ask Jellyfin for; opts.repeat(): 'off'|'one'|'all'
@@ -83,6 +93,7 @@ export class Player extends Emitter {
     this.gen = 0;             // bumped on every restart; stale work checks it
     this.s = this.fresh();
     this.basic = !streamType;
+    this.trimGaps = true;   // gapless (trimEdges); a switch for testing
     if (this.basic) log('basic mode: no Media Source support for AAC or MP3 here');
     audio.addEventListener('ended', () => this.finished());
     audio.addEventListener('timeupdate', () => this.notice());
@@ -464,6 +475,7 @@ export class Player extends Emitter {
       // end of what's buffered is the same spot, as appends are back to back.
       const first = c.seg.start === undefined;
       if (first) c.seg.start = streamType.mux ? this.bufferedEnd() : s.sb.timestampOffset;
+      if (first && !streamType.mux && streamType.codec === 'aac' && this.trimGaps) this.trimEdges(c);
       try {
         s.sb.appendBuffer(c.data);
       } catch (e) {
@@ -484,6 +496,32 @@ export class Player extends Emitter {
     if (!s.ended) {
       s.ended = true;
       try { s.ms.endOfStream(); } catch { /* already closed */ }
+    }
+  }
+
+  // Gapless: sets up the append window for a song's first raw-AAC bytes (see
+  // PRIMING_SAMPLES). abort() first (also clears the old window): the parser
+  // must sit between songs for a new offset. Then the song's frames are placed
+  // PRIMING earlier, and everything before the song's own start, or past its
+  // length, is dropped; browsers cut audio frames at the sample there.
+  trimEdges(c) {
+    const s = this.s;
+    const d = c.data;
+    const rate = d.length > 3 && d[0] === 0xff ? ADTS_RATES[(d[2] >> 2) & 0xf] : 0;
+    if (!rate) return;
+    // Where the last song's kept audio ends (its trimmed padding doesn't count).
+    const at = s.sb.buffered.length ? this.bufferedEnd() : c.seg.start;
+    c.seg.start = at;
+    const item = this.queue[c.seg.qi];
+    const len = (item?.RunTimeTicks || 0) / 1e7 - (c.seg.offset || 0);
+    try {
+      s.sb.abort();
+      s.sb.timestampOffset = at - PRIMING_SAMPLES / rate;
+      s.sb.appendWindowStart = at;
+      if (len > 1) s.sb.appendWindowEnd = at + len;
+    } catch (e) {
+      log(`gapless: ${e.name}`);
+      try { s.sb.abort(); s.sb.timestampOffset = at; } catch { /* left as it was */ }
     }
   }
 
