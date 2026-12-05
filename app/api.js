@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.34.1';
+export const VERSION = '0.35.0';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -95,12 +95,14 @@ const post = (path, body) => request(path, { method: 'POST', body: JSON.stringif
 // scores/): JSON in and out, with the phone's Jellyfin sign-in as the
 // Authorization header so each service can ask Jellyfin who's calling.
 // Errors carry .status (scores.js tells "name taken" from "offline").
-export async function podCall(base, path, body) {
+// signal: lets a long-held request (speakers' watch) be called off.
+export async function podCall(base, path, body, signal) {
   if (!HELPERS) { const e = new Error(`no ${base} here`); e.status = 404; throw e; }
   const res = await fetch(`${HELPER_BASE}${base}/api/${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: authHeader(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
   if (!res.ok) {
     const e = new Error(`${res.status} from ${base}/${path.split('?')[0]}`);

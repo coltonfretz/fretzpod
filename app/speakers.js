@@ -4,8 +4,10 @@
 // The phone never sends audio to a speaker. It asks fretzpod-speakers (through
 // this page's own nginx, /speakers/api/) to load songs into the speaker's own
 // queue; the speaker then downloads each song by itself. So while a speaker
-// plays, this page is a remote control: it polls the speaker's state every 2 s
-// and maps the speaker's queue position back onto Fretzpod's queue.
+// plays, this page is a remote control: it watches the speaker's state and
+// maps the speaker's queue position back onto Fretzpod's queue. Watching is
+// one request held open (speakers.py watch), answered when something changes
+// or after 25 s; it was a request every 2 s until 0.35.0.
 //
 // SpeakerPlayer has the same face as Player (current, index, queue, paused,
 // position(), play(), next(), ...), and Output sits in front of both, so the
@@ -21,7 +23,9 @@ import * as api from './api.js';
 import { arrange } from './player.js';
 import { log, store, Emitter } from './util.js';
 
-const POLL_MS = 2000;
+const TICK_MS = 2000;     // progress redraw between answers (car mode listens for 'tick')
+const RETRY_MS = 2000;    // after a failed watch, before asking again
+const WATCH_LIMIT_MS = 40000;   // a watch is answered within 25 s; past this it's stuck (Wi-Fi dropped)
 const BEHIND = 5;      // songs before the current one loaded too, so Previous works
 const AHEAD = 40;      // songs after it loaded at the start
 const TOPUP = 25;      // added when the speaker gets within LOW songs of the end
@@ -30,10 +34,10 @@ const SAVE_KEY = 'fp.speakers';
 const MAX_ADD = 60;    // songs per add request (speakers.py MAX_ITEMS)
 const LINK_LIFE_MS = 11 * 3600e3;   // song links last 12 h (speakers.py); reload before then
 const GRACE_MS = 15000;             // after a load, the speaker may still show its old track
-const MEMBERS_EVERY = 3;            // polls between checks of who else is in the group (~6 s)
 const REGROUP_MS = 8000;            // after a join or leave here, Sonos needs a moment to catch up
 
-const call = (path, body) => api.podCall('speakers', path, body);
+const call = (path, body, signal) => api.podCall('speakers', path, body, signal);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The speakers this person may use, or [] (friends, the dev server, or the
 // service being down all land here). Works on both copies: the account is
@@ -58,12 +62,13 @@ class SpeakerPlayer extends Emitter {
     this.st = { state: 'idle', position: 0, at: 0 };
     this.vol = null;
     this.volTimer = null;
-    this.timer = null;
+    this.timer = null;            // the tick interval; also "watching" while set
+    this.abort = null;            // calls off the watch request in flight
     this.growing = false;
     this.basic = false;
     this.loadedAt = 0;
-    this.notOurs = 0;             // polls in a row where the speaker played something else
-    this.polls = 0;
+    this.notOurs = 0;             // answers in a row where the speaker played something else
+    this.polls = 0;               // answers taken
     this.regroupedAt = 0;         // last join/leave done from here, or handoff followed
     this.all = null;              // every speaker this account may use, asked once
   }
@@ -94,7 +99,7 @@ class SpeakerPlayer extends Emitter {
       queue: d.queue, index: d.index, base: d.base || 0, sent: d.sent || 0, loadedAt: d.loadedAt || 0, solo: false,
     });
     if (d.random) sp.refill = () => api.randomSongs(100).then((r) => r.Items);
-    sp.st = { state: 'paused', position: 0, at: Date.now() };   // until the first poll answers
+    sp.st = { state: 'paused', position: 0, at: Date.now() };   // until the first answer
     log(`back on ${sp.outputName}`);
     return sp;
   }
@@ -258,6 +263,7 @@ class SpeakerPlayer extends Emitter {
   stop(pause = true) {
     clearInterval(this.timer);
     this.timer = null;
+    this.abort?.abort();
     if (pause && this.playing) this.cmd('pause');
     store.del(SAVE_KEY);
     this.queue = [];
@@ -319,8 +325,7 @@ class SpeakerPlayer extends Emitter {
         this.regroupedAt = Date.now();
         this.notOurs = 0;
         this.save();
-        this.emit('song');
-        this.checkMembers();
+        this.emit('song');   // its members come with the first watch answer about it
         return true;
       }
     }
@@ -328,20 +333,13 @@ class SpeakerPlayer extends Emitter {
   }
 
   // Which speakers play along with the lead right now, for the name shown
-  // ("Living Room + Sunroom").
-  async checkMembers() {
-    if (Date.now() - this.regroupedAt < REGROUP_MS) return;
-    const lead = this.speaker;
-    const now = [lead];
-    for (const sp of await this.others()) {
-      try {
-        const o = await call('state?speaker=' + encodeURIComponent(sp.id));
-        if (o.follows === lead.id) now.push(sp);
-      } catch { return; }   // can't tell; leave it as it is
-    }
-    if (this.speaker !== lead) return;   // moved on while we asked
-    const ids = (list) => list.map((m) => m.id).join();
-    if (ids(now) === ids(this.members)) return;
+  // ("Living Room + Sunroom"). ids: the speakers following the lead, from
+  // the watch answer.
+  async setMembers(lead, ids) {
+    const now = [lead, ...(await this.others()).filter((sp) => ids.includes(sp.id))];
+    if (this.speaker !== lead || Date.now() - this.regroupedAt < REGROUP_MS) return;
+    const key = (list) => list.map((m) => m.id).join();
+    if (key(now) === key(this.members)) return;
     this.members = now;
     this.save();
     this.emit('song');
@@ -351,13 +349,38 @@ class SpeakerPlayer extends Emitter {
 
   startPolling() {
     if (this.timer) return;
-    this.timer = setInterval(() => this.poll(), POLL_MS);
+    const run = this.timer = setInterval(() => this.emit('tick'), TICK_MS);
+    this.follow(run);
   }
 
-  async poll() {
-    let s;
-    const lead = this.speaker;
-    try { s = await call('state?speaker=' + encodeURIComponent(lead.id)); } catch { return; }
+  // One watch request at a time while run is the current timer. A change of
+  // lead (followMusic, leave) shows up as an answer for the old lead, which
+  // is dropped, and the next ask is about the new one.
+  async follow(run) {
+    let since = -1;
+    let asked = null;
+    while (this.timer === run) {
+      const lead = this.speaker;
+      if (lead !== asked) { since = -1; asked = lead; }
+      const ctrl = this.abort = new AbortController();
+      const limit = setTimeout(() => ctrl.abort(), WATCH_LIMIT_MS);
+      let s;
+      try {
+        s = await call(`watch?speaker=${encodeURIComponent(lead.id)}&since=${since}`, undefined, ctrl.signal);
+      } catch {
+        if (this.timer === run) await wait(RETRY_MS);
+        continue;
+      } finally {
+        clearTimeout(limit);
+      }
+      if (this.timer !== run || this.speaker !== lead) continue;
+      since = s.version;
+      await this.take(s, lead);
+    }
+  }
+
+  // One answer about the lead: what it plays, where, and who plays along.
+  async take(s, lead) {
     if (!this.playing || this.speaker !== lead) return;
     // The lead went quiet while we thought it played (or on the first look
     // after reopening), or it now follows another speaker: the music may have
@@ -365,13 +388,16 @@ class SpeakerPlayer extends Emitter {
     // while Sonos is still regrouping.
     const quiet = s.state !== 'playing' && (this.st.state === 'playing' || this.polls === 0);
     if ((s.follows || quiet) && Date.now() - this.regroupedAt > REGROUP_MS / 2 && await this.followMusic()) return;
-    if (++this.polls % MEMBERS_EVERY === 0) this.checkMembers();
+    this.polls++;
+    if (s.members) this.setMembers(lead, s.members);
     if (this.vol === null && s.volume !== null) this.vol = s.volume;
     const was = this.st.state;
     this.st = {
       state: s.state,
       position: s.position || 0,
-      at: s.positionAt ? Date.parse(s.positionAt) : Date.now(),
+      // ageMs: how old the speaker's answer is, by the server's own clock,
+      // so a phone whose clock is off still counts on from the right spot.
+      at: Date.now() - (s.ageMs || 0),
     };
     // Which song: the speaker's current track is one of our links, which
     // carry the song id. Matched near where the queue position says first,
@@ -437,7 +463,6 @@ export class Output extends Emitter {
       this.watch(back);
       this.p = back;
       back.startPolling();
-      back.poll();
     }
   }
 

@@ -419,6 +419,120 @@ def state(speaker):
     }
 
 
+
+# ---------------------------------------------------------------------------
+# Watching a speaker (long poll, 2026-12-05)
+# ---------------------------------------------------------------------------
+#
+# The app used to ask for state() every 2 s while music played on a speaker
+# (~1,800 requests an hour through the public edge, plus a CORS preflight
+# before every third). The speakers can't push changes to this service (they
+# sit on a network that can't reach in, see above), so this service does the
+# asking instead, from the inside, once a second and only while a phone
+# watches. The phone holds one request open (/speakers/api/watch) that is
+# answered as soon as something it shows changes: the song, play/pause,
+# volume, who's grouped with whom, or a jump in position (a seek). With
+# nothing changing it's answered after WATCH_HOLD s anyway, with a fresh
+# position, and the phone asks again.
+
+WATCH_EVERY = 1.0     # s between looks at a watched speaker
+WATCH_HOLD = 25       # s a watch request waits for a change (nginx allows 60)
+WATCH_IDLE = 30       # s without a watcher before the looking stops
+SEEK_JUMP = 3         # s off from where the song should be by now = a seek
+
+_watches = {}
+_watches_lock = threading.Lock()
+
+
+class _Watch:
+    def __init__(self, speaker):
+        self.speaker = speaker
+        self.cond = threading.Condition()
+        # Not 0: a phone still holding a number from before a restart shouldn't
+        # match by chance and wait out a full hold.
+        self.version = int(time.time() * 1000) % 1_000_000_000
+        self.view = None        # state() plus "members"
+        self.sampled = 0.0      # time.monotonic() of the view
+        self.wanted = time.monotonic()
+        self.waiting = 0
+        self.done = False
+        self.member_of = {}     # other speaker -> followed us at the last look
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def look(self):
+        v = state(self.speaker)
+        for other in SPEAKERS:
+            if other == self.speaker:
+                continue
+            try:
+                self.member_of[other] = _follows(SPEAKER_HOSTS[other]) == self.speaker
+            except Exception:
+                pass   # unplugged or busy: keep what it was, don't flap
+        v["members"] = [o for o in SPEAKERS if self.member_of.get(o)]
+        return v
+
+    def changed(self, old, new, gap):
+        if old is None:
+            return True
+        keys = ("songId", "state", "volume", "queuePosition", "follows", "members")
+        if any(old.get(k) != new.get(k) for k in keys):
+            return True
+        expected = old["position"] + (gap if old["state"] == "playing" else 0)
+        return abs(new["position"] - expected) > SEEK_JUMP
+
+    def run(self):
+        while True:
+            with _watches_lock:
+                if not self.waiting and time.monotonic() - self.wanted > WATCH_IDLE:
+                    self.done = True
+                    _watches.pop(self.speaker, None)
+                    return
+            t0 = time.monotonic()
+            try:
+                v = self.look()
+            except Exception as e:
+                v = None
+                if self.view is not None and t0 - self.sampled > 10:
+                    log(f"watching {self.speaker} failed: {e}")
+            if v is not None:
+                with self.cond:
+                    if self.changed(self.view, v, t0 - self.sampled):
+                        self.version += 1
+                        self.cond.notify_all()
+                    self.view, self.sampled = v, t0
+            time.sleep(max(0.0, WATCH_EVERY - (time.monotonic() - t0)))
+
+    def wait(self, since):
+        """The view once its version differs from since, or after WATCH_HOLD s
+        either way. None if the speaker hasn't answered in a while."""
+        end = time.monotonic() + WATCH_HOLD
+        with self.cond:
+            while self.version == since or self.view is None:
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                self.cond.wait(left)
+            age = time.monotonic() - self.sampled
+            if self.view is None or age > 10:
+                return None
+            return {**self.view, "version": self.version, "ageMs": int(age * 1000)}
+
+
+def watch(speaker, since):
+    with _watches_lock:
+        w = _watches.get(speaker)
+        if w is None or w.done:
+            w = _watches[speaker] = _Watch(speaker)
+        w.wanted = time.monotonic()
+        w.waiting += 1
+    try:
+        return w.wait(since)
+    finally:
+        with _watches_lock:
+            w.waiting -= 1
+            w.wanted = time.monotonic()
+
+
 COMMANDS = {
     "play": ("media_player", "media_play", None),
     "pause": ("media_player", "media_pause", None),
@@ -569,6 +683,16 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/speakers/api/state":
                 sp = self.speaker_arg((q.get("speaker") or [""])[0])
                 return sp and self.send_json(200, state(sp))
+            if u.path == "/speakers/api/watch":
+                sp = self.speaker_arg((q.get("speaker") or [""])[0])
+                if not sp:
+                    return None
+                try:
+                    since = int((q.get("since") or ["-1"])[0])
+                except ValueError:
+                    since = -1
+                v = watch(sp, since)
+                return self.send_json(200, v) if v else self.send_json(502, {"error": "the speaker didn't answer"})
         except Exception as e:
             log(f"api failed: {e}")
             return self.send_json(502, {"error": "home assistant didn't answer"})
