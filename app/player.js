@@ -689,6 +689,15 @@ export class Player extends Emitter {
     for (const e of ['seeked', 'playing']) this.el.addEventListener(e, () => this.tellNative());
   }
 
+  // Whether song qi would stream over the network: the same test
+  // api.songStreamUrl makes (stored songs are raw AAC, and Basic mode always
+  // streams from Jellyfin). Past the end of the queue: no.
+  needsNet(qi) {
+    const item = this.queue[qi];
+    if (!item) return false;
+    return this.basic || !streamType || !!streamType.mux || streamType.codec !== 'aac' || !api.isStored(item.Id);
+  }
+
   tellNative() {
     const native = window.FretzpodAndroid;
     if (!native?.media) return;
@@ -702,6 +711,9 @@ export class Player extends Emitter {
         art: api.artUrl(item, 512),
         duration: this.duration() || 0,
         position: this.position() || 0,
+        // Whether the Wi-Fi lock is needed (MediaService hold): not while this
+        // song and the next both come from the phone's own library.
+        net: this.needsNet(this.index) || this.needsNet(this.index + 1),
       }));
     } catch { /* app too old for this */ }
   }
