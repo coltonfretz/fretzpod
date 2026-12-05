@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.35.4';
+export const VERSION = '0.35.5';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -79,8 +79,7 @@ export async function request(path, opts = {}) {
   if (opts.body) headers['Content-Type'] = 'application/json';
   const res = await fetch(JF + path, { method: opts.method || 'GET', body: opts.body, headers, signal: opts.signal });
   if (res.status === 401 && session) {
-    log('Jellyfin ended the session (revoked or expired)');
-    clearSession();
+    sessionEnded();
     throw new Error('signed out');
   }
   // Only the path in errors: query strings can carry ids worth keeping out of logs.
@@ -181,6 +180,14 @@ function saveSession(result) {
   store.set('fp.session', JSON.stringify(session));
   log('signed in');
   window.dispatchEvent(new Event('fp-signin'));
+}
+
+// Jellyfin answered 401 to the signed-in token: back to the sign-in screen.
+// Also called by the player (a song request answered 401).
+export function sessionEnded() {
+  if (!session) return;
+  log('Jellyfin ended the session (revoked or expired)');
+  clearSession();
 }
 
 function clearSession() {

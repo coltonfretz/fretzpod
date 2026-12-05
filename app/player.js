@@ -32,6 +32,13 @@ const usable = (t) => (want !== 'mp4' || t.mux) && MS.isTypeSupported(t.mime);
 // `let`: a format that claims support but fails hands over to the next one
 // (see the error handler). Importers see the change (live binding).
 export let streamType = MS ? TYPES.find(usable) || null : null;
+// Set once a song has played 30 s in the current format (tick). After that an
+// audio error is a bad moment (a damaged file, a hiccup), not a format the phone
+// can't play, so the song restarts in the same format instead of the whole
+// session dropping to the next one, or to Basic mode (independent review,
+// 2026-12-05: one error used to switch formats for good).
+let formatProven = false;
+const recentErrors = [];
 
 // The queue to play, from a list and the picked index. Shuffle keeps the picked
 // song first and shuffles the rest. Shared with the speaker player.
@@ -54,7 +61,13 @@ const VOLUME_WORKS = (() => { const a = document.createElement('audio'); a.volum
 
 const KEEP_AHEAD = 90;   // seconds appended past the playhead
 const KEEP_BEHIND = 60;  // seconds kept behind it; older audio is trimmed
-const RETRIES = 2;
+const RETRIES = 2;          // for a song the server answered with an error
+const OFFLINE_WAIT_MAX = 30000;   // ms between tries while the server can't be reached
+// Fetched audio waiting its turn (s.chunks) is held to this many bytes; past it
+// the download waits. Before, the rest of a song all sat in memory: ~19 MB for
+// a 10-minute song at 256 kbps, ~115 MB for an hour-long mix.
+const CHUNK_CAP = 16 * 1024 * 1024;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Player extends Emitter {
   // opts.bitrate(): bits/s to ask Jellyfin for; opts.repeat(): 'off'|'one'|'all'
@@ -78,6 +91,16 @@ export class Player extends Emitter {
     audio.addEventListener('error', () => {
       if (!audio.error || !this.playing) return;
       if (this.basic) { log(`player error ${audio.error.code}`); return; }
+      const now = Date.now();
+      recentErrors.push(now);
+      while (recentErrors.length && now - recentErrors[0] > 120000) recentErrors.shift();
+      // Proven format: restart where it was, same format, unless errors keep
+      // coming (3 in 2 minutes), which looks like the format after all.
+      if (formatProven && recentErrors.length < 3) {
+        log(`player error ${audio.error.code}, restarting the song in the same format`);
+        this.start(this.index, this.position());
+        return;
+      }
       // The stream claimed support but can't play. WebKit does this with raw
       // AAC (says yes, then "stream buffer error"; measured 2026-10-27) and
       // plays the MP4 wrapping fine. So try the next format, and only then
@@ -97,6 +120,7 @@ export class Player extends Emitter {
       segs: [],          // {qi, ps, offset, start, done, failed}
       cur: -1,           // segment being heard
       chunks: [],        // fetched audio waiting to be appended: {seg, data}
+      queued: 0,         // bytes in chunks (CHUNK_CAP)
       fetching: false, abort: null, growing: false, ended: false,
       first: { qi: 0, offset: 0 },
     };
@@ -432,6 +456,7 @@ export class Player extends Emitter {
     if (s.chunks.length) {
       if (this.bufferedEnd() - t > KEEP_AHEAD) return;
       const c = s.chunks.shift();
+      s.queued -= c.data.length;
       // Where the song starts in the stream, read before its first bytes go in.
       // ADTS/MP3: timestampOffset is where the next append lands. MP4 brings
       // its own timestamps, so there the offset only moves once the song's
@@ -443,6 +468,7 @@ export class Player extends Emitter {
         s.sb.appendBuffer(c.data);
       } catch (e) {
         s.chunks.unshift(c);
+        s.queued += c.data.length;
         if (first) c.seg.start = undefined;
         if (e.name !== 'QuotaExceededError') log(`append: ${e.name}`);
       }
@@ -462,6 +488,8 @@ export class Player extends Emitter {
   }
 
   // fetch() can send the Authorization header, so the token never goes in a URL.
+  // attempt > 0: a retry of the last segment; offset is then where to start
+  // (later than the song's own offset when a cut-off song is picked up again).
   async fetchSeg(qi, offset, attempt = 0) {
     const s = this.s;
     const gen = this.gen;
@@ -476,12 +504,13 @@ export class Player extends Emitter {
     s.abort = ctrl;
     let bytes = 0;
     try {
+      if (attempt) seg.ps = newId();   // a fresh transcode, not the one that broke off
       const url = api.songStreamUrl(item, seg.ps, {
         container: streamType.container, codec: streamType.codec, mux: !!streamType.mux,
         bitrate: this.opts.bitrate(), startSec: offset,
       });
       const res = await fetch(url, { headers: { Authorization: api.authHeader() }, signal: ctrl.signal });
-      if (!res.ok) throw new Error(`${res.status} from Jellyfin`);
+      if (!res.ok) throw Object.assign(new Error(`${res.status} from Jellyfin`), { status: res.status });
       const reader = res.body.getReader();
       const mux = streamType.mux ? new Mp4Muxer() : null;   // one per song
       for (;;) {
@@ -493,24 +522,62 @@ export class Player extends Emitter {
         const data = mux ? mux.push(value) : value;
         if (!data.length) continue;   // muxer waiting for the rest of a frame
         s.chunks.push({ seg, data });
+        s.queued += data.length;
         this.pump();
+        while (s.queued > CHUNK_CAP) {
+          await wait(1000);
+          if (gen !== this.gen || seg.dropped) return;
+        }
       }
       seg.done = true;
+      seg.tries = 0;
     } catch (e) {
       if (gen !== this.gen || seg.dropped || e.name === 'AbortError') return;
-      // A retry would duplicate audio already appended, so only songs that
-      // never started get retried; a song cut off midway just ends early.
-      if (seg.start === undefined && bytes === 0 && attempt < RETRIES) {
-        log(`fetching song ${qi + 1} failed (${e.message}), retrying`);
-        s.fetching = false;
-        setTimeout(() => { if (gen === this.gen && !seg.dropped) this.fetchSeg(qi, offset, attempt + 1); }, 2000);
+      if (e.status === 401) { s.fetching = false; api.sessionEnded(); return; }
+      // No answer at all (Wi-Fi gone, server unreachable): keep trying, slower
+      // and slower, for as long as it takes. The music runs out of buffer and
+      // waits, then carries on; before 0.35.5 each song got 3 tries in 4 s and
+      // was skipped, so a minute without Wi-Fi skipped through the queue.
+      // An error answer (500, 404) is the song's own: RETRIES, then skip it.
+      const offline = !e.status;
+      seg.tries = (seg.tries || 0) + 1;
+      if (offline || seg.tries <= RETRIES) {
+        const pause = offline ? Math.min(OFFLINE_WAIT_MAX, 2000 * 2 ** Math.min(seg.tries - 1, 4)) : 2000;
+        if (seg.tries <= 3 || seg.tries % 20 === 0) {
+          log(`fetching song ${qi + 1} failed (${e.message}), try ${seg.tries}, again in ${pause / 1000} s`);
+        }
+        this.retrySeg(seg, qi, gen, pause);
         return;
       }
       log(`gave up on song ${qi + 1}: ${e.message}`);
       seg.done = true;
-      seg.failed = bytes === 0;
+      seg.failed = seg.start === undefined && !s.chunks.some((c) => c.seg === seg);
     }
     if (gen === this.gen && !seg.dropped) { s.fetching = false; this.pump(); }
+  }
+
+  // Fetches seg again after pause ms. A song that never got into the stream
+  // starts over; one cut off midway is picked up where its audio stopped:
+  // once all it received is appended, the buffer's end says how far it got,
+  // and Jellyfin starts the new transcode there (startSec). abort() first drops
+  // the half-read frame; in sequence mode the next append still lands right
+  // after the last, so the song continues with at most a click.
+  async retrySeg(seg, qi, gen, pause) {
+    const s = this.s;
+    await wait(pause);
+    while (s.chunks.some((c) => c.seg === seg) || (s.sb && s.sb.updating)) {
+      if (gen !== this.gen || seg.dropped) return;
+      await wait(500);
+    }
+    if (gen !== this.gen || seg.dropped) return;
+    let from = seg.offset;
+    if (seg.start !== undefined) {
+      from = seg.offset + Math.max(0, this.bufferedEnd() - seg.start);
+      try { s.sb.abort(); } catch { /* closed or busy: the append path copes */ }
+      log(`picking song ${qi + 1} up again at ${Math.round(from)} s`);
+    }
+    s.fetching = false;
+    this.fetchSeg(qi, from, seg.tries || 1);
   }
 
   // Notices the stream moving into the next song. Runs on the 1 s tick and on
@@ -539,6 +606,7 @@ export class Player extends Emitter {
   // lock screen current, and keeps the stream fed.
   tick() {
     this.notice();
+    if (!formatProven && this.s && !this.s.basic && !this.el.paused && this.position() > 30) formatProven = true;
     this.ticks++;
     if (this.ticks % 300 === 0 && screenOffNote()) log(`still playing${screenOffNote()}`);
     if ('mediaSession' in navigator && !this.mediaLent && this.playing && this.duration() > 0) {
