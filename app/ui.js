@@ -2156,6 +2156,7 @@ export class UI {
     return [
       { label: 'EQ', value: () => settings.name('eq'), arrow: true, select: (ui) => ui.push(ui.eqMenu()) },
       opt('crossfeed'),
+      opt('smooth'),
     ];
   }
 

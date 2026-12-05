@@ -81,6 +81,15 @@ const DIRECT = 1 - CROSS;
 const CROSS_HZ = 700;
 const CROSS_DELAY = 0.0003;
 
+// Smooth Volume (Settings, off by default; 0.35.3): a compressor at the end,
+// for listeners who'd rather not ride the volume through quiet and loud parts.
+// Measured in Firefox with Web Audio's own makeup gain: a 24 dB gap between a
+// quiet and a loud passage comes out ~11 dB; SMOOTH_OUT keeps peaks ~2 dB under
+// full scale. Off = the compressor is bypassed, not set flat (its built-in
+// makeup gain would still change the level).
+const SMOOTH = { threshold: -30, knee: 12, ratio: 4, attack: 0.02, release: 0.3 };
+const SMOOTH_OUT = 0.8;
+
 export class Eq {
   // player: the phone's Player (player.js); its <audio> element is player.el.
   constructor(player) {
@@ -90,7 +99,7 @@ export class Eq {
     this.silentTicks = 0;
     if (!EQ_WORKS) return;
     window.addEventListener('fp-setting', (e) => {
-      if (['eq', 'crossfeed'].includes(e.detail)) this.apply();
+      if (['eq', 'crossfeed', 'smooth'].includes(e.detail)) this.apply();
     });
     // The autoplay rule: a context can only start on a tap or key. Any one
     // will do, so keep trying on each until it runs.
@@ -101,7 +110,9 @@ export class Eq {
     this.apply();
   }
 
-  get wanted() { return EQ_WORKS && (chosenGains() !== null || settings.get('crossfeed') === 'on'); }
+  get wanted() {
+    return EQ_WORKS && (chosenGains() !== null || settings.get('crossfeed') === 'on' || settings.get('smooth') === 'on');
+  }
 
   // Settings changed (or startup): build what's needed, then set it.
   apply() {
@@ -166,9 +177,15 @@ export class Eq {
     // Taps the output to tell real silence from a quiet song (tick()).
     const meter = c.createAnalyser();
     meter.fftSize = 2048;
-    merge.connect(c.destination);
-    merge.connect(meter);
-    this.g = { pre, filters, direct, cross, meter, buf: new Float32Array(meter.fftSize) };
+    // Smooth Volume: straight through (dry) or through the compressor (wet).
+    const comp = c.createDynamicsCompressor();
+    for (const [k, v] of Object.entries(SMOOTH)) comp[k].value = v;
+    const dry = c.createGain(), wet = c.createGain(), out = c.createGain();
+    merge.connect(dry).connect(out);
+    merge.connect(comp).connect(wet).connect(out);
+    out.connect(c.destination);
+    out.connect(meter);
+    this.g = { pre, filters, direct, cross, dry, wet, meter, buf: new Float32Array(meter.fftSize) };
     log('eq: audio goes through EQ now');
     this.set();
   }
@@ -181,6 +198,9 @@ export class Eq {
     const cf = settings.get('crossfeed') === 'on';
     g.direct.forEach((d) => { d.gain.value = cf ? DIRECT : 1; });
     g.cross.forEach((x) => { x.gain.value = cf ? CROSS : 0; });
+    const smooth = settings.get('smooth') === 'on';
+    g.dry.gain.value = smooth ? 0 : 1;
+    g.wet.gain.value = smooth ? SMOOTH_OUT : 0;
     // Precut, like RepriseOS's Auto: lower the whole thing by the curve's
     // highest boost, so a boosted band can't push a loud song into clipping.
     const peak = Math.max(0, peakBoost(g.filters));
