@@ -59,6 +59,7 @@
         <li><a href="#alarms">Using alarms and the sleep timer</a></li>
         <li><a href="#tv">Watching TV</a></li>
         <li><a href="#car">Using Car Mode</a></li>
+        <li><a href="#player">Using a Fretzpod player phone</a></li>
       </ol>
     </li>
     <li><a href="#tips">Chapter 5: Tips and Troubleshooting</a>
@@ -219,6 +220,7 @@
   <tr><td>Streaming<small>High, Data saver</small></td><td>High plays at full quality. Data saver uses less than half the data, for cellular connections. Away from home, Fretzpod starts on Data saver.</td></tr>
   <tr><td>EQ</td><td>Shapes the sound with a preset, like Bass Booster or Spoken Word, or your own Custom settings. See <a href="#eq">Using the EQ</a>.</td></tr>
   <tr><td>Crossfeed<small>Off, On</small></td><td>For headphones: lets each ear hear a little of the other side, so songs mixed hard left and right sound less like they're inside your head.</td></tr>
+  <tr><td>Smooth Volume<small>Off, On</small></td><td>Evens out the quiet and loud parts of a song, so you don't have to keep changing the volume. Good for the car or a noisy room. Off plays songs as they were made.</td></tr>
   <tr><td>Clicker<small>On, Off</small></td><td>The click sound as you turn the Click Wheel.</td></tr>
   <tr><td>Haptics<small>Light, Strong, Off</small></td><td>The vibration as you turn the Click Wheel. If you can't feel Light, try Strong. Not available in Firefox. On iPhone (iOS 18 or later) it's being tested and may not work yet; it isn't available on older iPhones.</td></tr>
   <tr><td>Body</td><td>The color of Fretzpod: Silver, Black, Blue, Red, or __PURPLE__. More bodies can be won in Extras.</td></tr>
@@ -228,6 +230,8 @@
   <tr><td>Art Screen<small>Off, 30 Seconds, 2 Minutes</small></td><td>Shows the album art when Fretzpod is left alone while music plays. See <a href="#art-screen">Using the Art Screen</a>.</td></tr>
   <tr><td>Sleep Mode</td><td>A dim clock that keeps the screen on. See <a href="#sleep-mode">Using Sleep Mode</a>.</td></tr>
   <tr><td>In the Car</td><td>Car Mode, and the apps to use for Android Auto and CarPlay. See <a href="#car">Using Car Mode</a>.</td></tr>
+  <tr><td>Phone Library</td><td>In the Android app: the songs stored on the phone, and how syncing is going. See <a href="#player">Using a Fretzpod player phone</a>.</td></tr>
+  <tr><td>Phone Settings, Phone Colors</td><td>On a Fretzpod player phone: open the phone's own settings, or its color palette. See <a href="#player">Using a Fretzpod player phone</a>.</td></tr>
   <tr><td>About</td><td>Your Fretzpod version and account. See <a href="#about">The About screen and the log</a>.</td></tr>
   <tr><td>Sign Out</td><td>Signs you out of Fretzpod on this device. You're asked to confirm.</td></tr>
 </table>
@@ -240,7 +244,7 @@
   <li>Reset to Flat, at the bottom, puts every band back to zero.</li>
 </ul>
 <p>When the EQ boosts a band, Fretzpod lowers the overall level by the same amount so loud songs don't distort. So a preset with a big boost can sound a little quieter; turn the volume up to match.</p>
-<p class="note"><b>Note:</b> The EQ and Crossfeed change music played on this device, not on speakers. They aren't available on iPhone, where the phone stops them when it locks.</p>
+<p class="note"><b>Note:</b> The EQ, Crossfeed, and Smooth Volume change music played on this device, not on speakers. They aren't available on iPhone, where the phone stops them when it locks.</p>
 
 <h2 id="look">Changing how Fretzpod looks</h2>
 <p>You can choose the color of the body, the Click Wheel, and the selection highlight separately.</p>
@@ -509,6 +513,29 @@
 </ul>
 <p>Car Mode keeps your screen on (on the secure address). Your car's Bluetooth shows the song, and the steering wheel buttons work, with or without Car Mode.</p>
 <p class="note"><b>Note:</b> Android Auto and CarPlay show only apps made for them. Settings -&gt; In the Car links to a free app that plays __SERVER__ music in both.</p>
+
+<h2 id="player">Using a Fretzpod player phone</h2>
+<p>A Fretzpod player is an Android phone set up to be a music player, like an iPod. Fretzpod is its Home screen, and your whole __SERVER__ music library is stored on the phone, so music plays with no Wi-Fi or cellular connection at all.</p>
+<h4>Keeping the music up to date</h4>
+<p>The phone syncs with __SERVER__ by itself about twice a day, whenever it's on Wi-Fi. New songs are added, and songs removed from __SERVER__ are removed from the phone. To see how syncing is going, choose Settings -&gt; Phone Library.</p>
+<table>
+  <tr><th>Item</th><th>What it shows</th></tr>
+  <tr><td>Songs</td><td>How many songs are stored on the phone.</td></tr>
+  <tr><td>Space</td><td>How much room the songs use, out of the room the phone has.</td></tr>
+  <tr><td>Synced</td><td>When the last sync finished, or how far along the current one is. "Failed" counts songs that didn't download; the next sync tries them again. "Kept" counts songs that are no longer on __SERVER__ but stay on the phone until a second sync agrees they're gone, so a hiccup on the server never empties your phone.</td></tr>
+  <tr><td>Sync Now</td><td>Starts a sync right away. It runs on Wi-Fi only, and keeps going if you leave the screen.</td></tr>
+</table>
+<p>Fretzpod updates itself the same way: when a new version is out, the phone installs it on its own. Settings -&gt; About shows the version you have.</p>
+<h4>Using the phone's own apps</h4>
+<p>Because Fretzpod is the Home screen, the phone's other apps are in Fretzpod's menus.</p>
+<table>
+  <tr><th>To</th><th>Do this</th></tr>
+  <tr><td>Turn the flashlight on or off</td><td>Choose Extras -&gt; Flashlight.</td></tr>
+  <tr><td>Open the Camera, Photos, Clock, or Calculator</td><td>Choose it in Extras. Press the phone's Home or Back button to come back to Fretzpod.</td></tr>
+  <tr><td>Change the phone's settings, like Wi-Fi or Bluetooth</td><td>Choose Settings -&gt; Phone Settings.</td></tr>
+  <tr><td>Give the phone Fretzpod's colors</td><td>Choose Settings -&gt; Phone Colors, turn Color palette on, choose the violet swatch, and tap Apply.</td></tr>
+</table>
+<p>If you unplug your headphones or they disconnect while music plays, Fretzpod pauses so the music doesn't come out of the phone's speaker. Press Play/Pause to go on.</p>
 </section>
 
 <!-- ======================================================= Chapter 5 -->
@@ -523,7 +550,7 @@
   <tr><td>Music, menus, games</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
   <tr><td>Click sound</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
   <tr><td>Vibration</td><td class="yes">Yes</td><td class="no">No</td><td>Being tested (iOS 18 or later)</td><td class="no">No</td></tr>
-  <tr><td>EQ and Crossfeed</td><td class="yes">Yes</td><td>Yes (not tested with the screen off)</td><td class="no">No</td><td class="yes">Yes</td></tr>
+  <tr><td>EQ, Crossfeed, and Smooth Volume</td><td class="yes">Yes</td><td>Yes (not tested with the screen off)</td><td class="no">No</td><td class="yes">Yes</td></tr>
   <tr><td>Volume with the Click Wheel</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="no">No, use the phone's buttons</td><td class="yes">Yes</td></tr>
   <tr><td>Install on the Home Screen</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Chrome and Edge</td></tr>
   <tr><td>Cover Flow by turning the phone</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Music -&gt; Cover Flow only</td></tr>
@@ -545,6 +572,11 @@
 <h4>The music stops between songs with the screen off</h4>
 <ul class="square">
   <li>Choose Settings -&gt; About and look at Playback. If it says Basic, your browser can't use Fretzpod's normal player. On Android, use Chrome.</li>
+</ul>
+<h4>A Fretzpod player phone is missing new songs</h4>
+<ul class="square">
+  <li>Connect the phone to Wi-Fi, then choose Settings -&gt; Phone Library -&gt; Sync Now. Syncing never uses cellular data.</li>
+  <li>If Synced says Failed, open the log (Settings -&gt; About -&gt; Log) and include a picture of it when you ask for help.</li>
 </ul>
 <h4>A list says "Couldn't load. Try again later."</h4>
 <ul class="square">
