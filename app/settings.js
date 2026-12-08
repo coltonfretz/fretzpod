@@ -28,6 +28,9 @@ const DEFS = {
   crossfeed: { label: 'Crossfeed', values: ['off', 'on'], names: { off: 'Off', on: 'On' }, def: 'off' },
   // A compressor after the EQ (eq.js SMOOTH): quiet and loud parts closer together.
   smooth: { label: 'Smooth Volume', values: ['off', 'on'], names: { off: 'Off', on: 'On' }, def: 'off' },
+  // genius.js: plays and skips kept on this phone, for Genius and the smart
+  // playlists. Off clears what was kept.
+  history: { label: 'Listening History', values: ['on', 'off'], names: { on: 'On', off: 'Off' }, def: 'on' },
   clicker: { label: 'Clicker', values: ['on', 'off'], names: { on: 'On', off: 'Off' }, def: 'on' },
   // Light is the 8 ms tick that felt right on a Galaxy Z Flip 6 (a crisp modern
   // vibration motor). Older phones' motors need 20-30 ms just to spin up, so

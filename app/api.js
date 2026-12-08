@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '0.35.8';
+export const VERSION = '0.36.0';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -464,6 +464,27 @@ async function localJson(path) {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${res.status} from ${path.split('/').slice(0, 3).join('/')}`);
   return res.json();
+}
+
+// The phone's own library for Genius (genius.js) to choose from: always
+// offline; online only when the phone holds most of a library (a dedicated
+// player), since a few stored playlists would make thin Genius lists.
+export function storedLibrary() {
+  if (!NATIVE || !stored.size) return null;
+  return OFFLINE || stored.size >= 1000 ? lib() : null;
+}
+
+// Songs by id, with their genres (Genius, the smart playlists).
+export async function itemsByIds(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const d = await request('/Items?' + qs({
+      userId: session.userId, Ids: ids.slice(i, i + 100).join(','), Fields: 'Genres',
+      EnableUserData: 'false', ImageTypeLimit: '1', EnableImageTypes: 'Primary',
+    }));
+    out.push(...d.Items);
+  }
+  return out;
 }
 
 // Stored songs with their details, for playing with Jellyfin out of reach.

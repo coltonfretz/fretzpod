@@ -11,6 +11,7 @@ import { CarMode } from './carmode.js';
 import { Output } from './speakers.js';
 import { Eq } from './eq.js';
 import { log } from './util.js';
+import * as genius from './genius.js';
 import { applyBodyExtras } from './bodies.js';
 import { Sleep } from './sleep.js';
 import { Alarms } from './alarms.js';
@@ -64,7 +65,12 @@ const phone = new Player($('#audio'), {
 player = new Output(phone, { repeat });
 // Settings > EQ and Crossfeed, on the phone's own playback (eq.js).
 const eq = new Eq(phone);
-window.addEventListener('fp-setting', (e) => { if (e.detail === 'repeat') player.loop = null; });
+window.addEventListener('fp-setting', (e) => {
+  if (e.detail === 'repeat') player.loop = null;
+  if (e.detail === 'history' && !genius.enabled()) genius.clearAll();   // Off forgets it all
+});
+// Listening history for Genius (genius.js), wherever the music plays.
+genius.watch(player);
 
 let ui = null;
 let car = null;

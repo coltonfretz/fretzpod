@@ -22,6 +22,7 @@ import { SHOP, golfSave, shopPick, courseOpen } from './golf-menu.js';
 import { COURSES } from './golf-holes.js';
 import { CoverFlow } from './coverflow.js';
 import { TIMER_CHOICES } from './alarms.js';
+import * as genius from './genius.js';
 
 // The games and the TV screen load the first time one is opened (0.35.2):
 // ~140 KB of code the start-up used to parse and run for nothing. The
@@ -1762,7 +1763,7 @@ export class UI {
 
   // ---------- the hold menu (HoldMenu) ----------
   //
-  // Hold center on a song: Play Next, Play Later, Instant Mix, Add to
+  // Hold center on a song: Play Next, Play Later, Genius, Add to
   // Playlist, Favorites, Go to Artist, Go to Album. Albums, artists and
   // playlists get the ones that make sense for a whole bunch of songs.
 
@@ -1779,7 +1780,7 @@ export class UI {
         ctx.np.setFav(fav.on !== true);
       },
     };
-    const rows = [...(ctx.np ? [] : this.queueRows(one)), this.mixRow(s.Id), this.playlistRow(one), fav];
+    const rows = [...(ctx.np ? [] : this.queueRows(one)), this.geniusRow(s), this.playlistRow(one), fav];
     rows.push(...this.goRows(s, ctx), this.infoRow(s));
     const menu = new HoldMenu(s.Name, { rows });
     const show = (on) => { fav.on = on; fav.label = on ? 'Remove from Favorites' : 'Add to Favorites'; };
@@ -1865,6 +1866,21 @@ export class UI {
         api.instantMix(id).then((d) => {
           if (d.Items.length) ui.playSongs(d.Items, 0); else ui.toast('No mix for this one');
         }).catch((e) => { log(`instant mix: ${e.message}`); ui.toast("Couldn't make a mix"); });
+      },
+    };
+  }
+
+  // Genius (genius.js): songs that go with this one, made on the phone from
+  // the library and what's been played. Offline too, from the stored songs.
+  geniusRow(s) {
+    if (api.OFFLINE && !api.storedLibrary()) return null;
+    return {
+      label: 'Genius',
+      select: (ui) => {
+        ui.closeMenus();
+        genius.genius(s).then((items) => {
+          if (items.length) ui.playSongs(items, 0); else ui.toast('Not enough songs like this one');
+        }).catch((e) => { log(`genius: ${e.message}`); ui.toast("Couldn't make a Genius list"); });
       },
     };
   }
@@ -1979,14 +1995,20 @@ export class UI {
   playlists() {
     return new List('Playlists', {
       empty: 'No playlists',
-      fetch: () => api.playlists().then((d) => ({
-        rows: d.Items.map((pl) => ({
+      fetch: () => api.playlists().then((d) => {
+        // The iPod Classic's smart playlists, from this phone's listening
+        // history (genius.js), once something has been played.
+        const smart = genius.hasPlays() ? [
+          { label: 'Top 25 Most Played', arrow: true, select: (ui) => ui.push(ui.songList('Top 25 Most Played', () => genius.topPlayed().then((Items) => ({ Items })), true)) },
+          { label: 'Recently Played', arrow: true, select: (ui) => ui.push(ui.songList('Recently Played', () => genius.recentlyPlayed().then((Items) => ({ Items })), true)) },
+        ] : [];
+        const rows = [...smart, ...d.Items.map((pl) => ({
           label: pl.Name, arrow: true,
           select: (ui) => ui.push(ui.songList(pl.Name, () => api.playlistSongs(pl.Id), true)),
           menu: () => this.playlistMenu(pl),
-        })),
-        total: d.Items.length,
-      })),
+        }))];
+        return { rows, total: rows.length };
+      }),
     });
   }
 
@@ -2112,7 +2134,7 @@ export class UI {
 
   settings() {
     const opt = (k) => this.settingRow(k);
-    const rows = [opt('shuffle'), opt('repeat'), opt('quality'), opt('clicker')];
+    const rows = [opt('shuffle'), opt('repeat'), opt('quality'), opt('history'), opt('clicker')];
     rows.push(...this.eqRows(opt));
     // Firefox on Android ignores web vibration (and Safari has none), so say
     // so rather than offer a setting that does nothing. The Android app
@@ -2298,7 +2320,7 @@ export class UI {
     return new List('Sign Out', {
       rows: [
         { label: 'Cancel', select: (ui) => ui.back() },
-        { label: 'Sign Out', select: () => { this.player.stop(); api.signOut(); } },
+        { label: 'Sign Out', select: () => { this.player.stop(); genius.clearAll(); api.signOut(); } },
       ],
     });
   }

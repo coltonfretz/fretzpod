@@ -76,6 +76,7 @@ So `app/mp4mux.js` rewraps Jellyfin's ADTS AAC into fragmented MP4 in the page: 
 Gather nothing about listeners that the app doesn't strictly need.
 
 - **No play reporting** to Jellyfin (`/Sessions/Playing*`): listening on Fretzpod never lands in Jellyfin's activity log, play counts or "now playing". Jellyfin still sees the sign-in, the device, and the requests for the songs and art it serves.
+- **Listening history stays on the device** (genius.js, 0.36.0): song ids, times, and played-or-skipped, in localStorage under the account, for Genius and the Top 25 Most Played / Recently Played playlists. Never sent anywhere; Settings > Listening History Off erases it, and so does Sign Out.
 - nginx keeps no access log, so no visitor addresses or requests are recorded.
 - The app's own log (Settings > About > Log) holds no song names, and Sign Out wipes it.
 - No analytics, no CDNs, no outside requests (the Content Security Policy enforces it).
