@@ -243,6 +243,12 @@ if (update.CAN_UPDATE) {
   update.checkIfDue();
 }
 
+// Asks the browser to keep this site's storage (listening history, settings,
+// the offline app copy) when the phone runs low on space. Chrome-based
+// browsers (userAgentData) decide on their own, without a prompt; an
+// installed app is usually kept. Firefox would ask the person, so not there.
+if (navigator.userAgentData) navigator.storage?.persist?.().catch(() => {});
+
 if (api.getSession()) {
   ui.reset(ui.home());
   checkServer();
@@ -348,6 +354,29 @@ if (navigator.getBattery) {
 // The app build carries its files inside the app already.
 if ('serviceWorker' in navigator && window.isSecureContext && location.hostname !== 'localhost' && !api.BYOS) {
   navigator.serviceWorker.register('sw.js').catch((e) => log(`service worker: ${e.message}`));
+  // The web copy's Software Update (the Android app has update.js). An
+  // installed copy can stay open on a phone for days, so a deploy only
+  // reached it on a reload. Coming back to it after WEB_LOOK_MS, it asks for
+  // a new sw.js; a new one takes over (sw.js skipWaiting + claim), and the
+  // page reloads onto it, but only on the main menu with nothing queued, so
+  // music and anything open are never cut off. Otherwise it waits for the
+  // next return.
+  const WEB_LOOK_MS = 6 * 3600e3;
+  let looked = Date.now();
+  let fresh = false;
+  // The very first install takes over too (claim), but that's not news.
+  let had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (had) { fresh = true; log('a new version is ready'); }
+    had = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (fresh && !player.playing && ui.stack.length === 1) { location.reload(); return; }
+    if (Date.now() - looked < WEB_LOOK_MS) return;
+    looked = Date.now();
+    navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
 }
 
 log(`opened v${api.VERSION} (${streamType ? streamType.mime : 'no stream support'}, ${api.AWAY ? 'away' : 'home'})`);
