@@ -189,6 +189,8 @@ body {
   opacity: 0; transition: opacity 1.4s ease;
 }
 .art-pane img.on { opacity: 1; }
+/* Untouched for a minute: the drift holds still (ui.js makeArtPane, WHY there). */
+.art-pane.resting img { animation-play-state: paused; }
 .drift-a { animation: drift-a 9s linear forwards; }
 .drift-b { animation: drift-b 9s linear forwards; }
 @keyframes drift-a { from { transform: scale(1.05) translate(2%, 2%); } to { transform: scale(1.25) translate(-4%, -3%); } }
@@ -726,7 +728,10 @@ canvas.game { flex: 1; width: 100%; height: 100%; display: block; }
 .sleep-in {
   position: absolute; inset: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.6cqh;
-  animation: sleep-drift 90s ease-in-out infinite alternate;
+  /* Stepped, 1 move a second: the drift only keeps pixels from burning in
+     (~0.7 px/s), and a smooth one redraws the whole window 90 times a
+     second all night (the A15's main-menu art cost ~130% CPU that way). */
+  animation: sleep-drift 90s steps(90) infinite alternate;
 }
 .sleep[hidden] { display: none; }
 .sleep-art { height: 62cqh; aspect-ratio: 1; object-fit: cover; box-shadow: 0 0 5cqh rgba(255, 255, 255, .07); }

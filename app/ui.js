@@ -40,6 +40,7 @@ function openLazy(ui, load) {
 const ROWS = 8;            // like the iPod Classic's 320x240 screen
 const PAGE = 100;
 const SLIDE_MS = 220;
+const ART_REST_MS = 60e3;   // main menu art stops drifting after this long untouched (makeArtPane)
 const SWIPE_PX = 40;       // Now Playing: a sideways swipe this long turns the card over
 
 // ---------- screens ----------
@@ -1242,15 +1243,27 @@ export class UI {
 
   // The right half of the main menu: album covers slowly drifting and
   // crossfading, like the 6th-gen iPod's main menu.
+  //
+  // WHY it rests: the drift is redrawn every frame, and in the Android
+  // WebView each frame redraws the whole window. On the Galaxy A15 the main
+  // menu held ~130% CPU plus ~50% in the display compositor (2026-12-08),
+  // all night when left up on a charger; the Music list is ~7%. So after
+  // ART_REST_MS with no touch or key, the cover stops where it is (the
+  // animation pauses, no more changes) and picks up again on the next input.
   makeArtPane() {
     const pane = el('div', 'art-pane');
     const imgs = [el('img'), el('img')];
     imgs.forEach((i) => { i.alt = ''; pane.append(i); });
     let pool = [];
     let n = 0;
+    let lastInput = Date.now();
+    const poke = () => { lastInput = Date.now(); pane.classList.remove('resting'); };
+    document.addEventListener('pointerdown', poke, { capture: true, passive: true });
+    window.addEventListener('keydown', poke, { capture: true, passive: true });
     const show = () => {
       // Hidden under car mode too: no art downloads on a drive's mobile data.
       if (!pool.length || !pane.isConnected || document.hidden || document.body.classList.contains('car-on')) return;
+      if (Date.now() - lastInput > ART_REST_MS) { pane.classList.add('resting'); return; }
       const img = imgs[n % 2];
       const other = imgs[(n + 1) % 2];
       img.onload = () => {
