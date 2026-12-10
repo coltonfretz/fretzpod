@@ -9,6 +9,7 @@ import { UI } from './ui.js';
 import { CoverFlow } from './coverflow.js';
 import { CarMode } from './carmode.js';
 import { Output } from './speakers.js';
+import { startRemote } from './remote.js';
 import { Eq } from './eq.js';
 import { log } from './util.js';
 import * as genius from './genius.js';
@@ -71,6 +72,8 @@ window.addEventListener('fp-setting', (e) => {
 });
 // Listening history for Genius (genius.js), wherever the music plays.
 genius.watch(player);
+// Fretzpod Watch can control the music here, on the same account (remote.js).
+startRemote(player);
 
 let ui = null;
 let car = null;
