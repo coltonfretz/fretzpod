@@ -191,15 +191,12 @@ def _clear_stale(name):
 # Who may use the control API
 # ---------------------------------------------------------------------------
 
-_auth_cache = {}   # sha256(header) -> (expiry, Jellyfin user id); only allowed users get cached
+_auth_cache = {}   # sha256(header) -> (expiry, Jellyfin user id)
 _auth_lock = threading.Lock()
 
 
-def allowed(auth_header):
-    """The phone sends its own Jellyfin sign-in. Jellyfin says whose it is;
-    only the users in ALLOWED_USERS get through. Returns the user's id (the
-    session keeps it: whose music it is, and whose library refills come
-    from), or None."""
+def who(auth_header):
+    """The Jellyfin user a sign-in belongs to (any account), or None."""
     if not auth_header or 'Token="' not in auth_header:
         return None
     key = hashlib.sha256(auth_header.encode()).hexdigest()
@@ -212,11 +209,23 @@ def allowed(auth_header):
         me = call(f"{JF_URL}/Users/Me", headers={"Authorization": auth_header}, timeout=8)
     except Exception:
         return None
-    if me.get("Id") not in ALLOWED_USERS:
+    uid = me.get("Id")
+    if not uid:
         return None
     with _auth_lock:
-        _auth_cache[key] = (now + AUTH_TTL, me["Id"])
-    return me["Id"]
+        if len(_auth_cache) > 5000:
+            _auth_cache.clear()
+        _auth_cache[key] = (now + AUTH_TTL, uid)
+    return uid
+
+
+def allowed(auth_header):
+    """The phone sends its own Jellyfin sign-in. Jellyfin says whose it is;
+    only the users in ALLOWED_USERS get through. Returns the user's id (the
+    session keeps it: whose music it is, and whose library refills come
+    from), or None."""
+    uid = who(auth_header)
+    return uid if uid in ALLOWED_USERS else None
 
 
 # ---------------------------------------------------------------------------
@@ -787,6 +796,131 @@ def watch(speaker, since):
             w.wanted = time.monotonic()
 
 
+# ---------------------------------------------------------------------------
+# Phone remote (2026-12-10): the watch app controls Fretzpod on the same
+# account's phone
+# ---------------------------------------------------------------------------
+#
+# Any Fretzflix account (not just ALLOWED_USERS: no speaker is touched). A
+# phone playing music tells this service what it plays (/remote/state) and
+# holds one request open for commands (/remote/commands); the watch lists the
+# account's phones (/remote/players), follows one (/remote/watch) and sends it
+# commands (/remote/command). WHY here and not Jellyfin's own remote control:
+# that needs the phone to report every song to Jellyfin (activity log, play
+# counts), which Fretzpod doesn't do on purpose (player.js "lock screen").
+# Kept in memory only, per account, never logged; a phone not heard from for
+# REMOTE_GONE s drops off the list.
+
+REMOTE_HOLD = 25          # s a long poll waits
+REMOTE_GONE = 90          # s without a word from a phone before it's off the list
+REMOTE_CMDS = ("play", "toggle", "pause", "resume", "next", "prev", "seek", "volume", "add", "jump")
+STATE_KEYS = {"songId": str, "name": str, "artist": str, "album": str, "albumId": str, "imageTag": str,
+              "state": str, "position": (int, float), "duration": (int, float), "volume": (int, float),
+              "canVolume": bool, "upNext": list, "index": int}
+
+_remote = {}              # user -> {"cond", "version", "devices": {device: {...}}}
+_remote_lock = threading.Lock()
+
+
+def _remote_of(user):
+    with _remote_lock:
+        r = _remote.get(user)
+        if r is None:
+            r = _remote[user] = {"cond": threading.Condition(), "version": 1, "devices": {}}
+        return r
+
+
+def _clean_state(st):
+    out = {}
+    if not isinstance(st, dict):
+        return out
+    for k, t in STATE_KEYS.items():
+        v = st.get(k)
+        if isinstance(v, t) and not isinstance(v, bool) or (t is bool and isinstance(v, bool)):
+            if isinstance(v, str):
+                v = v[:200]
+            if k == "upNext":
+                v = [i for i in v if isinstance(i, str) and ID_RE.match(i)][:50]
+            out[k] = v
+    return out
+
+
+def remote_state(user, device, name, st):
+    r = _remote_of(user)
+    with r["cond"]:
+        d = r["devices"].setdefault(device, {"cmds": [], "seq": 0})
+        d["name"] = (name or "Phone")[:60]
+        d["state"] = _clean_state(st)
+        d["at"] = d["seen"] = time.time()
+        r["version"] += 1
+        r["cond"].notify_all()
+
+
+def _alive(d, now):
+    return now - d.get("seen", 0) < REMOTE_GONE
+
+
+def remote_players(user):
+    r = _remote_of(user)
+    now = time.time()
+    with r["cond"]:
+        return [{"device": dev, "name": d.get("name", "Phone"), "state": d.get("state") or {},
+                 "ageMs": int((now - d.get("at", now)) * 1000)}
+                for dev, d in r["devices"].items() if _alive(d, now)]
+
+
+def remote_watch(user, device, since):
+    """The phone's state once the account's version differs from since, or after the hold."""
+    r = _remote_of(user)
+    end = time.monotonic() + REMOTE_HOLD
+    with r["cond"]:
+        while r["version"] == since:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            r["cond"].wait(left)
+        now = time.time()
+        d = r["devices"].get(device)
+        online = bool(d) and _alive(d, now)
+        return {"version": r["version"], "online": online,
+                "name": d.get("name") if d else None,
+                "state": (d.get("state") or {}) if online else {},
+                "ageMs": int((now - d.get("at", now)) * 1000) if d else 0}
+
+
+def remote_command(user, device, cmd):
+    r = _remote_of(user)
+    with r["cond"]:
+        d = r["devices"].get(device)
+        if not d or not _alive(d, time.time()):
+            return False
+        d["seq"] += 1
+        cmd["n"] = d["seq"]
+        cmd["t"] = time.time()
+        d["cmds"] = [c for c in d["cmds"] if time.time() - c["t"] < 60][-19:] + [cmd]
+        r["cond"].notify_all()
+        return True
+
+
+def remote_commands(user, device, after):
+    """Commands for this phone numbered past after; waits up to the hold for one."""
+    r = _remote_of(user)
+    end = time.monotonic() + REMOTE_HOLD
+    with r["cond"]:
+        d = r["devices"].setdefault(device, {"cmds": [], "seq": 0, "name": "Phone"})
+        if after < 0 or after > d["seq"]:
+            # First ask (or a number from before a restart): just where the numbering is.
+            d["seen"] = time.time()
+            return {"cmds": [], "last": d["seq"]}
+        while True:
+            d["seen"] = time.time()
+            new = [c for c in d["cmds"] if c["n"] > after and time.time() - c["t"] < 60]
+            left = end - time.monotonic()
+            if new or left <= 0:
+                return {"cmds": [{k: v for k, v in c.items() if k != "t"} for c in new], "last": d["seq"]}
+            r["cond"].wait(left)
+
+
 COMMANDS = {
     "play": ("media_player", "media_play", None),
     "pause": ("media_player", "media_pause", None),
@@ -926,11 +1060,71 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return value
 
+    def remote_ok(self):
+        self.user = who(self.headers.get("Authorization", ""))
+        if not self.user:
+            self.deny(403)
+            return False
+        return True
+
+    @staticmethod
+    def device_arg(value):
+        return value if isinstance(value, str) and 0 < len(value) <= 64 else None
+
+    def remote_get(self):
+        if not self.remote_ok():
+            return None
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        num = lambda k: int((q.get(k) or ["-1"])[0]) if (q.get(k) or ["-1"])[0].lstrip("-").isdigit() else -1
+        dev = self.device_arg((q.get("device") or [""])[0])
+        if u.path == "/speakers/api/remote/players":
+            return self.send_json(200, remote_players(self.user))
+        if u.path == "/speakers/api/remote/watch" and dev:
+            return self.send_json(200, remote_watch(self.user, dev, num("since")))
+        if u.path == "/speakers/api/remote/commands" and dev:
+            return self.send_json(200, remote_commands(self.user, dev, num("after")))
+        return self.deny()
+
+    def remote_post(self, raw):
+        if not self.remote_ok():
+            return None
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            return self.send_json(400, {"error": "bad request"})
+        dev = self.device_arg(body.get("device"))
+        if not dev:
+            return self.send_json(400, {"error": "bad request"})
+        if self.path == "/speakers/api/remote/state":
+            name = body.get("name") if isinstance(body.get("name"), str) else None
+            remote_state(self.user, dev, name, body.get("state"))
+            return self.send_json(200, {"ok": True})
+        if self.path == "/speakers/api/remote/command" and body.get("cmd") in REMOTE_CMDS:
+            cmd = {"cmd": body["cmd"]}
+            v = body.get("value")
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                cmd["value"] = v
+            if body["cmd"] in ("play", "add"):
+                ids = [i for i in (body.get("ids") or []) if isinstance(i, str) and ID_RE.match(i)][:MAX_LIST]
+                if not ids:
+                    return self.send_json(400, {"error": "bad request"})
+                cmd["ids"] = ids
+                cmd["start"] = max(0, min(int(body.get("start") or 0), len(ids) - 1))
+                cmd["next"] = bool(body.get("next"))
+                cmd["endless"] = bool(body.get("random"))   # Shuffle Songs: keep it going
+            if not remote_command(self.user, dev, cmd):
+                return self.send_json(404, {"error": "that phone isn't there"})
+            return self.send_json(200, {"ok": True})
+        return self.deny()
+
     def do_GET(self):
         if self.path.startswith("/speakers/audio/"):
             return self.audio(head=False)
         if self.path == "/healthz":
             return self.send_json(200, {"ok": True})
+        if self.path.startswith("/speakers/api/remote/"):
+            return self.remote_get()
         if not self.path.startswith("/speakers/api/"):
             return self.deny()
         if not self.api_ok():
@@ -985,6 +1179,8 @@ class Handler(BaseHTTPRequestHandler):
         if n > 128 * 1024:   # a session's whole list (2,000 ids) is ~70 KB
             self.close_connection = True
             return self.send_json(413, {"error": "too big"})
+        if self.path.startswith("/speakers/api/remote/"):
+            return self.remote_post(raw)
         if not self.path.startswith("/speakers/api/"):
             return self.deny()
         if not self.api_ok():
