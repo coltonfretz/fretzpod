@@ -46,13 +46,13 @@ export let HELPER_BASE = helperBase();   // exported for tv.js (hls.js in the ap
 export let HELPERS = HELPER_BASE !== null;
 
 // Same storage keys as the phase 0 test page, so a sign-in there carries over.
-function deviceId() {
+export function deviceId() {
   let id = store.get('fp.deviceId');
   if (!id) { id = newId(16); store.set('fp.deviceId', id); }
   return id;
 }
 
-function deviceName() {
+export function deviceName() {
   const ua = navigator.userAgent;
   if (/iPhone|iPad/.test(ua)) return 'iPhone';
   if (/Android/.test(ua)) return 'Android';
