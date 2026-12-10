@@ -2163,6 +2163,7 @@ export class UI {
       opt('sleep'),
       { label: 'Sleep Mode', value: () => settings.name('sleepMode'), arrow: true, select: (ui) => ui.push(ui.scheduleMenu(opt, 'Sleep Mode', 'sleepMode', 'sleepFrom', 'sleepTo')) },
       { label: 'In the Car', arrow: true, select: (ui) => ui.push(ui.car()) },
+      ...(phone.canWatch() ? [{ label: 'Watch App', arrow: '\u2197\uFE0E', select: () => phone.watchSetup() }] : []),
       ...(api.CAN_STORE ? [{ label: 'Phone Library', arrow: true, select: (ui) => ui.push(ui.phoneLibrary()) }] : []),
       ...(phone.isHome() ? [
         { label: 'Phone Settings', arrow: '\u2197\uFE0E', select: () => phone.open('settings') },

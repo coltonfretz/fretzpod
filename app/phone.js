@@ -12,3 +12,9 @@ export const hasTorch = () => !!call('phoneHasTorch');
 export const torchOn = () => !!call('phoneTorch');
 export const setTorch = (on) => !!call('phoneSetTorch', on);
 export const open = (what) => !!call('phoneOpen', what);
+
+// Settings > Watch App: the Android app's "Install on my watch" (Android 12+),
+// on any phone with the app, not only the dedicated players.
+const WATCH = typeof window !== 'undefined' && window.FretzpodAndroid?.watchCan ? window.FretzpodAndroid : null;
+export const canWatch = () => { try { return !!WATCH?.watchCan(); } catch { return false; } };
+export const watchSetup = () => { try { WATCH?.watchSetup(); } catch { /* older app */ } };
