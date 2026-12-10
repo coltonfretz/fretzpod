@@ -23,6 +23,7 @@ songs (privacy: gather nothing that isn't needed).
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -373,6 +374,34 @@ def _soap(host, service, action, args=""):
         return r.read().decode()
 
 
+def queue(speaker, start, count):
+    """The speaker's own queue, songs start..start+count-1 (counting from 1 like
+    state()'s queuePosition): which of ours each one is, None for anything else.
+    For the watch app's Up Next, which (unlike the phone) didn't necessarily
+    load the queue itself. Read from the speaker with ContentDirectory Browse
+    of Q:0, the same list the Sonos app shows."""
+    host = SPEAKER_HOSTS[speaker]
+    body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+            '<u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><ObjectID>Q:0</ObjectID>'
+            '<BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>res</Filter>'
+            f'<StartingIndex>{max(0, start - 1)}</StartingIndex><RequestedCount>{count}</RequestedCount>'
+            '<SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>').encode()
+    req = urllib.request.Request(
+        f"http://{host}:1400/MediaServer/ContentDirectory/Control", data=body, method="POST",
+        headers={"Content-Type": 'text/xml; charset="utf-8"',
+                 "SOAPACTION": '"urn:schemas-upnp-org:service:ContentDirectory:1#Browse"'})
+    with urllib.request.urlopen(req, timeout=6) as r:
+        xml = r.read().decode()
+    total = int(_tag(xml, "TotalMatches") or 0)
+    didl = html.unescape(_tag(xml.replace("\n", " "), "Result") or "")
+    items = []
+    for m in re.finditer(r'<item id="Q:0/(\d+)".*?</item>', didl, re.S):
+        ours = re.search(r"/speakers/audio/([0-9a-f]{32})\.", m.group(0))
+        items.append({"pos": int(m.group(1)), "songId": ours.group(1) if ours else None})
+    return {"total": total, "items": items}
+
+
 def _tag(xml, tag):
     m = re.search(f"<{tag}>(.*?)</{tag}>", xml)
     return m.group(1) if m else None
@@ -567,6 +596,7 @@ COMMANDS = {
     "next": ("media_player", "media_next_track", None),
     "prev": ("media_player", "media_previous_track", None),
     "seek": ("media_player", "media_seek", "seek_position"),
+    "jump": None,     # play the speaker's queue from song N (counting from 1), below
     "volume": None,   # straight to the speaker, below
 }
 
@@ -577,6 +607,10 @@ def command(speaker, cmd, value):
         # group's lead speaker. 0..1 from the app, 0..100 on the speaker.
         v = max(0, min(100, round(float(value) * 100)))
         _soap(SPEAKER_HOSTS[speaker], "GroupRenderingControl", "SetGroupVolume", f"<DesiredVolume>{v}</DesiredVolume>")
+        return
+    if cmd == "jump":
+        # play_queue counts from 0 (SoCo's play_from_queue underneath).
+        ha_service("sonos", "play_queue", entity_id=speaker, queue_position=max(0, int(value) - 1))
         return
     domain, service, field = COMMANDS[cmd]
     data = {"entity_id": speaker}
@@ -711,6 +745,16 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/speakers/api/state":
                 sp = self.speaker_arg((q.get("speaker") or [""])[0])
                 return sp and self.send_json(200, state(sp))
+            if u.path == "/speakers/api/queue":
+                sp = self.speaker_arg((q.get("speaker") or [""])[0])
+                if not sp:
+                    return None
+                try:
+                    start = max(1, int((q.get("from") or ["1"])[0]))
+                    count = max(1, min(100, int((q.get("count") or ["50"])[0])))
+                except ValueError:
+                    return self.send_json(400, {"error": "bad request"})
+                return self.send_json(200, queue(sp, start, count))
             if u.path == "/speakers/api/watch":
                 sp = self.speaker_arg((q.get("speaker") or [""])[0])
                 if not sp:
