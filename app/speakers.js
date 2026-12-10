@@ -78,6 +78,8 @@ class SpeakerPlayer extends Emitter {
     // phone follows. Another app (the watch) starting music changes the
     // speaker's session; the phone then takes that list instead of its own.
     this.session = null;
+    this.rev = null;              // the session list's revision this phone has (speakers.py sessionRev)
+    this.serverTops = false;      // the service tops the speaker up itself (newer speakers.py)
     this.adopting = false;
   }
 
@@ -91,6 +93,7 @@ class SpeakerPlayer extends Emitter {
     store.set(SAVE_KEY, JSON.stringify({
       lead: this.speaker, members: this.members, queue: this.queue.map(keep),
       index: this.index, base: this.base, sent: this.sent, loadedAt: this.loadedAt, session: this.session,
+      serverTops: this.serverTops,
       // Shuffle Songs keeps topping itself up with random songs.
       random: !!this.refill,
     }));
@@ -105,7 +108,7 @@ class SpeakerPlayer extends Emitter {
     Object.assign(sp, {
       members: d.members?.length ? d.members : [d.lead],
       queue: d.queue, index: d.index, base: d.base || 0, sent: d.sent || 0, loadedAt: d.loadedAt || 0, solo: false,
-      session: d.session || null,
+      session: d.session || null, serverTops: !!d.serverTops,
     });
     if (d.random) sp.refill = () => api.randomSongs(100).then((r) => r.Items);
     sp.st = { state: 'paused', position: 0, at: Date.now() };   // until the first answer
@@ -195,7 +198,12 @@ class SpeakerPlayer extends Emitter {
     if (!this.playing) { this.play(items, 0); return; }
     this.queue.push(...items);
     this.save();
-    this.topUp();
+    if (!this.serverTops) { this.topUp(); return; }
+    // The service holds the list: they go at its end there (the next watch
+    // answer brings the list back with them in place).
+    call('add', { speaker: this.speaker.id, ids: items.slice(0, MAX_ADD).map((x) => x.Id), later: true, session: this.session },
+      AbortSignal.timeout(ADD_LIMIT_MS))
+      .catch((e) => { log(`speaker add: ${e.message}`); if (e.status === 409) this.adopt(this.speaker); });
   }
 
   // Up Next (ui.js UpNext), same as the phone's. The speaker holds its own
@@ -248,8 +256,15 @@ class SpeakerPlayer extends Emitter {
     this.session = newId(8);
     const from = Math.max(0, this.base - LIST_BEHIND);
     const all = this.queue.slice(from, from + LIST_MAX).map((s) => s.Id);
+    this.rev = null;
+    const token = this.session;
     return call('play', { speaker: this.speaker.id, ids, start: qi - this.base, offset, alone,
-      session: this.session, by: 'phone', all, base: this.base - from })
+      session: token, by: 'phone', all, base: this.base - from, random: !!this.refill })
+      .then((r) => {
+        // Newer service: it keeps the speaker topped up (and an endless shuffle going) itself.
+        if (r && r.topsUp && this.session === token) { this.serverTops = true; this.save(); }
+        return r;
+      })
       .then(() => log(`playing on ${this.speaker.name}`))
       .catch((e) => { log(`speaker play: ${e.message}`); this.st.state = 'idle'; this.emit('state'); });
   }
@@ -460,7 +475,9 @@ class SpeakerPlayer extends Emitter {
     if (s.state !== was) this.emit('state');
     // Another app started music here (its session, not ours): follow its list.
     // Not right after our own Play, whose session the speaker may not show yet.
-    if (s.session && s.session !== this.session && Date.now() - this.loadedAt > GRACE_MS / 3) {
+    // Our own session's list changed there (a top-up, a Play Later): fetch it again.
+    if (s.session && (s.session !== this.session || (this.serverTops && s.sessionRev !== this.rev))
+        && Date.now() - this.loadedAt > GRACE_MS / 3) {
       await this.adopt(lead, s);
       return;
     }
@@ -468,21 +485,32 @@ class SpeakerPlayer extends Emitter {
     this.emit('tick');
   }
 
-  // Takes the speaker's session as this phone's list: what another app (the
-  // watch) started. The songs come from Jellyfin by id; the speaker's queue
-  // holds the stretch of the list from base on.
+  // Takes the speaker's session as this phone's list: music another app on
+  // this account (the watch) started, or this phone's own list after the
+  // service topped it up. Another account's music: let go (it's theirs).
+  // Songs come from Jellyfin by id (only ones not already here); the speaker's
+  // queue holds the stretch of the list from base on.
   async adopt(lead, s = null) {
     if (this.adopting) return;
     this.adopting = true;
     try {
       const r = await call('session?speaker=' + encodeURIComponent(lead.id));
-      if (!r.id || !r.ids?.length || this.speaker !== lead) return;
-      const items = await api.itemsByIds(r.ids);
-      const byId = new Map(items.map((x) => [x.Id, x]));
+      if (this.speaker !== lead) return;
+      if (!r.id || !r.ids?.length) return;
+      if (!r.mine) {
+        log('someone else is playing on the speakers now');
+        this.stop(false);
+        this.emit('gone');
+        return;
+      }
+      const same = r.id === this.session;
+      const known = new Map(this.queue.map((x) => [x.Id, x]));
+      const missing = [...new Set(r.ids.filter((id) => !known.has(id)))];
+      if (missing.length) for (const x of await api.itemsByIds(missing)) known.set(x.Id, x);
       const queue = [];
       let base = r.base;
       r.ids.forEach((id, i) => {
-        const it = byId.get(id);
+        const it = known.get(id);
         if (it) queue.push(it);
         else if (i < r.base) base--;   // a song Jellyfin no longer has: the window starts one earlier
       });
@@ -490,15 +518,21 @@ class SpeakerPlayer extends Emitter {
       this.queue = queue;
       this.base = Math.max(0, base);
       this.sent = r.sent;
-      this.session = r.id;
-      this.refill = null;
-      this.loadedAt = Date.now();
+      this.rev = r.rev ?? null;
+      this.serverTops = true;   // a service with sessions tops up too
+      if (!same) {
+        this.session = r.id;
+        this.loadedAt = Date.now();
+        // Shuffle Songs goes on endlessly (the service adds the songs); kept
+        // here too so This phone carries it on the same way.
+        this.refill = r.random ? () => api.randomSongs(100).then((x) => x.Items) : null;
+        log(`following the list ${r.by ? `the ${r.by}` : 'another app'} started`);
+      }
       const st = s || await call('state?speaker=' + encodeURIComponent(lead.id)).catch(() => null);
       const guess = this.base + ((st && st.queuePosition) || 1) - 1;
       const qi = st && st.songId && this.queue[guess]?.Id !== st.songId
         ? this.queue.findIndex((x, i) => i >= this.base && x.Id === st.songId) : guess;
       this.index = Math.max(0, Math.min(this.queue.length - 1, qi >= 0 ? qi : guess));
-      log(`following the list ${r.by ? `the ${r.by}` : 'another app'} started`);
       this.save();
       this.emit('song');
       this.emit('state');
@@ -512,6 +546,7 @@ class SpeakerPlayer extends Emitter {
   // Keeps a few songs queued ahead on the speaker, the way the phone keeps
   // 90 s of audio ahead.
   async topUp() {
+    if (this.serverTops) return;   // the service does it (speakers.py _filler)
     const end = this.base + this.sent;
     if (end - this.index > LOW || this.growing) return;
     if (end >= this.queue.length && this.refill) {
@@ -577,7 +612,7 @@ export class Output extends Emitter {
         if (this.p !== this.phone || this.phone.playing) return;
         const to = new SpeakerPlayer({ id: sp.id, name: sp.name }, this.opts);
         to.solo = false;
-        await to.adopt(to.speaker, st);
+        await to.adopt(to.speaker, st);   // only this account's music (adopt checks)
         if (!to.playing || this.p !== this.phone || this.phone.playing) return;
         this.watch(to);
         this.p = to;
