@@ -191,29 +191,32 @@ def _clear_stale(name):
 # Who may use the control API
 # ---------------------------------------------------------------------------
 
-_auth_cache = {}   # sha256(header) -> expiry; only allowed users get cached
+_auth_cache = {}   # sha256(header) -> (expiry, Jellyfin user id); only allowed users get cached
 _auth_lock = threading.Lock()
 
 
 def allowed(auth_header):
     """The phone sends its own Jellyfin sign-in. Jellyfin says whose it is;
-    only the users in ALLOWED_USERS get through."""
+    only the users in ALLOWED_USERS get through. Returns the user's id (the
+    session keeps it: whose music it is, and whose library refills come
+    from), or None."""
     if not auth_header or 'Token="' not in auth_header:
-        return False
+        return None
     key = hashlib.sha256(auth_header.encode()).hexdigest()
     now = time.time()
     with _auth_lock:
-        if _auth_cache.get(key, 0) > now:
-            return True
+        hit = _auth_cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
     try:
         me = call(f"{JF_URL}/Users/Me", headers={"Authorization": auth_header}, timeout=8)
     except Exception:
-        return False
+        return None
     if me.get("Id") not in ALLOWED_USERS:
-        return False
+        return None
     with _auth_lock:
-        _auth_cache[key] = now + AUTH_TTL
-    return True
+        _auth_cache[key] = (now + AUTH_TTL, me["Id"])
+    return me["Id"]
 
 
 # ---------------------------------------------------------------------------
@@ -251,13 +254,113 @@ def _lock(speaker):
         return _locks.setdefault(speaker, threading.Lock())
 
 
+# ---------------------------------------------------------------------------
+# The session: one list per lead speaker, shared by every app (2026-12-10)
+# ---------------------------------------------------------------------------
+#
+# The phone and the watch app can both start music on a speaker. Each used to
+# keep its own idea of the list, so when one started something new the other
+# went on showing (and topping up!) its old list. Now whoever starts music
+# hands the whole list to this service with a token of its own (the session),
+# the speaker's queue holds a stretch of it starting at list index base, and
+# every answer about the speaker says which session is on. An app that sees a
+# session that isn't its own asks for it (/session) and follows that list. An
+# add that names an old session is refused (409), so a top-up from the old
+# list can't land in the new one. Older apps send no session: their adds are
+# taken as before, and the list here follows along.
+#
+# This service also keeps the speaker topped up itself (2026-12-10, _filler
+# below): the next songs of the list as the speaker gets near the end of what
+# it holds, and for Shuffle Songs (random) more random songs from the
+# starter's own library once the list runs out. So the music goes on the same
+# way whichever app follows it, or with none open. An app that sees "topsUp"
+# in /play's answer leaves the topping up to this service.
+
+MAX_LIST = 2000   # songs kept per session (a whole Shuffle Songs night is ~200)
+_sessions = {}    # lead speaker -> {"id", "by", "user", "random", "rev", "ids", "base", "sent"}
+_rev = [int(time.time())]   # bumped on every list change; apps following it fetch it again
+
+
+def _bump_rev(s):
+    _rev[0] += 1
+    s["rev"] = _rev[0]
+
+
+def _session_start(speaker, token, by, all_ids, base, sent, user=None, random=False):
+    with _gen_lock:
+        s = _sessions[speaker] = {"id": token or f"s{int(time.time() * 1000)}", "by": by or "",
+                                  "user": user, "random": bool(random),
+                                  "ids": list(all_ids)[:MAX_LIST], "base": base, "sent": sent}
+        _bump_rev(s)
+
+
+def session_id(speaker):
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        return s["id"] if s else None
+
+
+def session_rev(speaker):
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        return s["rev"] if s else None
+
+
+def session_of(speaker, user=None):
+    """The session for an app. mine: started from the same Jellyfin account
+    (an app only picks up its own account's music). The user id isn't given out."""
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        if not s:
+            return None
+        out = {k: v for k, v in s.items() if k not in ("user", "seen")}
+        out["ids"] = list(s["ids"])
+        out["mine"] = user is not None and s["user"] == user
+        return out
+
+
+def _session_added(speaker, ids, n, next_at=None):
+    """n of ids went into the speaker's queue: after the song at queue position
+    next_at (Play Next), or at the end. Keeps the list matching the queue."""
+    if n <= 0:
+        return
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        if not s:
+            return
+        ids = ids[:n]
+        if next_at is not None:
+            at = s["base"] + next_at
+            s["ids"][at:at] = ids
+        else:
+            end = s["base"] + s["sent"]
+            if s["ids"][end:end + n] != ids:   # not the list's next songs (Play Later): put them there
+                s["ids"][end:end] = ids
+        s["sent"] += n
+        _bump_rev(s)
+
+
+def _session_later(speaker, ids):
+    """Play Later while the list still has songs the speaker doesn't hold yet:
+    they go at the list's end, and the filler sends them when it gets there.
+    False when the list is all on the speaker already (then it's a plain add)."""
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        if not s or s["base"] + s["sent"] >= len(s["ids"]):
+            return False
+        s["ids"].extend(ids)
+        _bump_rev(s)
+        return True
+
+
 def _add(speaker, link):
     ha_service("media_player", "play_media", entity_id=speaker, media_content_id=link,
                media_content_type="music", enqueue="add")
 
 
-def _add_rest(speaker, links, gen):
-    """Appends links in order; returns how many made it (for /add's answer)."""
+def _add_rest(speaker, links, gen, ids=None):
+    """Appends links in order; returns how many made it (for /add's answer).
+    ids: the songs, when the session list should follow (an /add, not Play's own fill)."""
     n = 0
     with _lock(speaker):
         for link in links:
@@ -269,17 +372,26 @@ def _add_rest(speaker, links, gen):
                 log(f"adding to queue failed: {e}")
                 break
             n += 1
+    if ids is not None:
+        _session_added(speaker, ids, n)
     return n
 
 
-def play(speaker, ids, start, offset, alone=False):
+def play(speaker, ids, start, offset, alone=False, session=None, by=None, all_ids=None, base=0,
+         user=None, random=False):
     """Replace the speaker's queue with ids and start at ids[start], offset
     seconds in. Songs up to the start one go in first (so Previous works),
     the rest are added in the background so the music starts right away.
     alone: take the speaker out of any group first (music just moved to this
     one speaker; a group lead would otherwise drag its followers along, and a
-    follower would hand the songs to its lead)."""
+    follower would hand the songs to its lead).
+    session, by, all_ids, base: the shared session (see above): the app's
+    token, its name, the whole list and where ids starts in it. Older apps
+    send none of these: the list is then just ids."""
     gen = _bump(speaker)
+    if all_ids is None:
+        all_ids, base = ids, 0
+    _session_start(speaker, session, by, all_ids, base, len(ids), user, random)
     links = song_links(ids)
     with _lock(speaker):
         if not _current(speaker, gen):
@@ -301,15 +413,96 @@ def play(speaker, ids, start, offset, alone=False):
     threading.Thread(target=_add_rest, args=(speaker, links[start + 1:], gen), daemon=True).start()
 
 
-def add(speaker, ids, after_current=False):
+class StaleSession(Exception):
+    """An add for a list that's no longer playing (another app started music)."""
+
+
+def add(speaker, ids, after_current=False, session=None, later=False):
     """Adds before answering and returns how many songs made it into the queue,
     so the app counts only those (it used to count a request as all sent, and a
     failure left it believing the speaker held songs it never got). Waits behind
     a Play's background fill, so its songs land after them, in order."""
     with _gen_lock:
         gen = _gen.get(speaker, 0)
+        cur = _sessions.get(speaker)
+        if session and cur and cur["id"] != session:
+            raise StaleSession()
+    if later and not after_current and _session_later(speaker, ids):
+        return len(ids)
     links = song_links(ids)
-    return (_add_next if after_current else _add_rest)(speaker, links, gen)
+    if after_current:
+        return _add_next(speaker, links, gen, ids)
+    return _add_rest(speaker, links, gen, ids)
+
+
+# ---------------------------------------------------------------------------
+# The filler: keeps every session's speaker topped up (see "The session")
+# ---------------------------------------------------------------------------
+
+FILL_EVERY = 15     # s between looks
+FILL_LOW = 5        # songs left on the speaker that start a top-up
+FILL_N = 25         # songs per top-up
+FILL_IDLE = 6 * 3600   # s paused (or on something else) before a session is let go
+
+
+def _random_ids(user, n):
+    """Random songs from this user's own library view (Jellyfin applies the
+    user's blocked tags with userId, checked 2026-12-10: no quartz-only song
+    in 2,000 picks for a blocked account)."""
+    d = jf("/Items?" + urllib.parse.urlencode({
+        "userId": user, "Recursive": "true", "IncludeItemTypes": "Audio", "SortBy": "Random",
+        "Limit": n, "EnableImages": "false", "EnableUserData": "false"}))
+    return [it["Id"] for it in d.get("Items", [])]
+
+
+def _fill_one(speaker):
+    with _gen_lock:
+        s = _sessions.get(speaker)
+        if not s:
+            return
+        gen, token = _gen.get(speaker, 0), s["id"]
+        end = s["base"] + s["sent"]
+        more = s["ids"][end:end + FILL_N]
+        random, user, sent = s["random"], s["user"], s["sent"]
+    try:
+        st = state(speaker)
+    except Exception:
+        return
+    now = time.time()
+    with _gen_lock:
+        if _sessions.get(speaker) is not s:
+            return
+        ours = bool(st["songId"]) and st["songId"] in s["ids"] and not st["follows"]
+        if ours and st["state"] == "playing":
+            s["seen"] = now
+        elif now - s.setdefault("seen", now) > FILL_IDLE:
+            _sessions.pop(speaker, None)   # long quiet, or the speaker moved on: stop filling
+            return
+    if not ours or (st["queuePosition"] or 0) < sent - FILL_LOW:
+        return
+    if not more and random and user:
+        more = _random_ids(user, FILL_N)
+        with _gen_lock:
+            if _sessions.get(speaker) is not s:
+                return
+            # Past MAX_LIST is fine here: an endless shuffle grows 25 songs at a time
+            # and a list index has to keep matching a place in the speaker's queue.
+            s["ids"].extend(more)
+    if not more or session_id(speaker) != token:
+        return
+    _add_rest(speaker, song_links(more), gen, more)
+
+
+def _filler():
+    while True:
+        time.sleep(FILL_EVERY)
+        with _gen_lock:
+            speakers_now = list(_sessions)
+        for sp in speakers_now:
+            try:
+                _fill_one(sp)
+            except Exception as e:
+                log(f"topping up {sp} failed: {e}")
 
 
 # The DIDL-Lite SoCo builds for a plain link (add_uri_to_queue), which is what
@@ -324,7 +517,7 @@ _DIDL = ('<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
          '<res protocolInfo="x-rincon-playlist:*:*:*">{uri}</res></item></DIDL-Lite>')
 
 
-def _add_next(speaker, links, gen):
+def _add_next(speaker, links, gen, ids=None):
     """Play Next: the links go in right after the song playing, in order.
     WHY not HA's play_media with enqueue "next": HA works out "after the song
     playing" from its own copy of the speaker's state, which runs ~30 s stale
@@ -351,6 +544,8 @@ def _add_next(speaker, links, gen):
                 log(f"play next: adding to queue failed: {e}")
                 break
             n += 1
+    if ids is not None:
+        _session_added(speaker, ids, n, next_at=track)
     return n
 
 
@@ -526,12 +721,14 @@ class _Watch:
             except Exception:
                 pass   # unplugged or busy: keep what it was, don't flap
         v["members"] = [o for o in SPEAKERS if self.member_of.get(o)]
+        v["session"] = session_id(self.speaker)
+        v["sessionRev"] = session_rev(self.speaker)
         return v
 
     def changed(self, old, new, gap):
         if old is None:
             return True
-        keys = ("songId", "state", "volume", "queuePosition", "follows", "members")
+        keys = ("songId", "state", "volume", "queuePosition", "follows", "members", "session", "sessionRev")
         if any(old.get(k) != new.get(k) for k in keys):
             return True
         expected = old["position"] + (gap if old["state"] == "playing" else 0)
@@ -717,7 +914,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---- control API (both copies; only allowed Jellyfin accounts) ----
 
     def api_ok(self):
-        if not allowed(self.headers.get("Authorization", "")):
+        self.user = allowed(self.headers.get("Authorization", ""))
+        if not self.user:
             self.deny(403)
             return False
         return True
@@ -745,6 +943,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/speakers/api/state":
                 sp = self.speaker_arg((q.get("speaker") or [""])[0])
                 return sp and self.send_json(200, state(sp))
+            if u.path == "/speakers/api/session":
+                # The list playing on the speaker and who started it, for an app
+                # that sees a session it didn't start (see "The session" above).
+                sp = self.speaker_arg((q.get("speaker") or [""])[0])
+                return sp and self.send_json(200, session_of(sp, self.user)
+                                             or {"id": None, "ids": [], "base": 0, "sent": 0, "by": "", "mine": False})
             if u.path == "/speakers/api/queue":
                 sp = self.speaker_arg((q.get("speaker") or [""])[0])
                 if not sp:
@@ -775,10 +979,10 @@ class Handler(BaseHTTPRequestHandler):
         # stays on the connection and gets parsed as the next request.
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n) if 0 < n <= 64 * 1024 else b""
+            raw = self.rfile.read(n) if 0 < n <= 128 * 1024 else b""
         except Exception:
             n, raw = 0, b""
-        if n > 64 * 1024:
+        if n > 128 * 1024:   # a session's whole list (2,000 ids) is ~70 KB
             self.close_connection = True
             return self.send_json(413, {"error": "too big"})
         if not self.path.startswith("/speakers/api/"):
@@ -796,8 +1000,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/speakers/api/play" and ids:
                 start = max(0, min(int(body.get("start") or 0), len(ids) - 1))
-                play(sp, ids, start, float(body.get("offset") or 0), bool(body.get("alone")))
-                return self.send_json(200, {"ok": True})
+                # The shared session (optional, newer apps): a token, the app's
+                # name, the whole list and where ids sits in it.
+                all_ids = body.get("all")
+                if isinstance(all_ids, list):
+                    all_ids = [i for i in all_ids if isinstance(i, str) and ID_RE.match(i)][:MAX_LIST]
+                else:
+                    all_ids = None
+                base = int(body.get("base") or 0) if all_ids else 0
+                token = body.get("session") if isinstance(body.get("session"), str) else None
+                by = body.get("by") if isinstance(body.get("by"), str) else None
+                play(sp, ids, start, float(body.get("offset") or 0), bool(body.get("alone")),
+                     session=(token or "")[:64] or None, by=(by or "")[:32] or None, all_ids=all_ids, base=base,
+                     user=self.user, random=bool(body.get("random")))
+                return self.send_json(200, {"ok": True, "session": session_id(sp), "topsUp": True})
             # Both speakers at once: Sonos groups them, the lead's queue plays
             # on both in sync. join: member follows speaker (the lead).
             if self.path == "/speakers/api/join":
@@ -810,7 +1026,12 @@ class Handler(BaseHTTPRequestHandler):
                 ha_service("media_player", "unjoin", entity_id=sp)
                 return self.send_json(200, {"ok": True})
             if self.path == "/speakers/api/add" and ids:
-                return self.send_json(200, {"ok": True, "added": add(sp, ids, bool(body.get("next")))})
+                token = body.get("session") if isinstance(body.get("session"), str) else None
+                try:
+                    return self.send_json(200, {"ok": True, "added": add(sp, ids, bool(body.get("next")), token,
+                                                                         bool(body.get("later")))})
+                except StaleSession:
+                    return self.send_json(409, {"error": "another app started music", "session": session_id(sp)})
             if self.path == "/speakers/api/command" and body.get("cmd") in COMMANDS:
                 command(sp, body["cmd"], body.get("value") or 0)
                 return self.send_json(200, {"ok": True})
@@ -825,4 +1046,5 @@ if __name__ == "__main__":
     # otherwise, so every restart would wait out the 30 s grace period.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"listening on :8080 for {len(SPEAKERS)} speakers")
+    threading.Thread(target=_filler, daemon=True).start()
     ThreadingHTTPServer(("", 8080), Handler).serve_forever()
