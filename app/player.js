@@ -647,6 +647,16 @@ export class Player extends Emitter {
     if (!formatProven && this.s && !this.s.basic && !this.el.paused && this.position() > 30) formatProven = true;
     this.ticks++;
     if (this.ticks % 300 === 0 && screenOffNote()) log(`still playing${screenOffNote()}`);
+    // Every 10 s, not every second: the browser runs the lock screen's bar on
+    // by itself, and each call made Chrome redo its media notification.
+    // Seeks, songs and play/pause set it straight away (positionNow).
+    if (this.ticks % 10 === 1) this.positionNow();
+    if (this.ticks % 10 === 0) this.tellNative();
+    this.pump();
+    this.emit('tick');
+  }
+
+  positionNow() {
     if ('mediaSession' in navigator && !this.mediaLent && this.playing && this.duration() > 0) {
       try {
         navigator.mediaSession.setPositionState({
@@ -654,9 +664,6 @@ export class Player extends Emitter {
         });
       } catch { /* rejected mid-change */ }
     }
-    if (this.ticks % 10 === 0) this.tellNative();
-    this.pump();
-    this.emit('tick');
   }
 
   // ---------- lock screen ----------
@@ -724,7 +731,7 @@ export class Player extends Emitter {
     window.fretzpodMedia = (action, arg) => { handlers[action]?.(arg); };
     this.on((what) => { if (what === 'song' || what === 'state') this.tellNative(); });
     // A seek or a restart partway in moves the lock screen's progress bar.
-    for (const e of ['seeked', 'playing']) this.el.addEventListener(e, () => this.tellNative());
+    for (const e of ['seeked', 'playing']) this.el.addEventListener(e, () => { this.tellNative(); this.positionNow(); });
   }
 
   // Whether song qi would stream over the network: the same test
