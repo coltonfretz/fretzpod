@@ -1341,12 +1341,22 @@ export class UI {
       rows.splice(1, 0, { label: 'TV', arrow: true, select: (ui) => ui.push(ui.tv()) });
       if (this.top === list) this.render();
     }).catch(() => {});
-    listSpeakers().then((sps) => {
-      if (!sps.length) return;
-      rows.splice(rows.findIndex((r) => r.label === 'Settings'), 0,
-        { label: 'Speakers', arrow: true, select: (ui) => ui.push(ui.speakers(sps)) });
-      if (this.top === list) this.render();
-    });
+    // Asked again (at most every 30 s) whenever the menu shows without it:
+    // one missed answer at start-up (Wi-Fi or Home Assistant blinking) used
+    // to hide Speakers until the app restarted, days later on a dedicated phone.
+    let spAsked = 0;
+    let spAsking = false;
+    const findSpeakers = () => {
+      if (spAsking || rows.some((r) => r.label === 'Speakers') || Date.now() - spAsked < 30000) return;
+      spAsked = Date.now();
+      spAsking = true;
+      listSpeakers().then((sps) => {
+        if (!sps.length || rows.some((r) => r.label === 'Speakers')) return;
+        rows.splice(rows.findIndex((r) => r.label === 'Settings'), 0,
+          { label: 'Speakers', arrow: true, select: (ui) => ui.push(ui.speakers(sps)) });
+        if (this.top === list) this.render();
+      }).finally(() => { spAsking = false; });
+    };
     // The Now Playing row only exists while something is queued, like the iPod.
     const render = list.render.bind(list);
     list.render = (view) => {
@@ -1366,6 +1376,7 @@ export class UI {
       list.total = rows.length;
       list.sel = Math.min(list.sel, rows.length - 1);
       render(view);
+      findSpeakers();
     };
     return list;
   }
