@@ -1336,11 +1336,25 @@ export class UI {
     // goes in once the server says the plugin is there. Waiting for a yes,
     // not a 404: some servers' "not found" reaches a web page as a bare
     // network error (no CORS header on it), the Jellyfin demo's for one.
-    api.request('/Tuner/tv').then((d) => {
-      if (!d?.enabled || rows.some((r) => r.label === 'TV')) return;
-      rows.splice(1, 0, { label: 'TV', arrow: true, select: (ui) => ui.push(ui.tv()) });
-      if (this.top === list) this.render();
-    }).catch(() => {});
+    // Like Speakers below, asked again (at most every 30 s) while the menu
+    // shows without it, until Jellyfin answers either way: a missed answer at
+    // start-up used to hide TV until the app restarted (0.39.3). Settled by a
+    // yes, an "off", or a 404 (no plugin); not by a network error or a 5xx.
+    let tvAsked = 0;
+    let tvAsking = false;
+    let tvSettled = false;
+    const findTv = () => {
+      if (tvSettled || tvAsking || Date.now() - tvAsked < 30000) return;
+      tvAsked = Date.now();
+      tvAsking = true;
+      api.request('/Tuner/tv').then((d) => {
+        tvSettled = true;
+        if (!d?.enabled || rows.some((r) => r.label === 'TV')) return;
+        rows.splice(1, 0, { label: 'TV', arrow: true, select: (ui) => ui.push(ui.tv()) });
+        if (this.top === list) this.render();
+      }, (e) => { if (/^4\d\d /.test(e.message)) tvSettled = true; })
+        .finally(() => { tvAsking = false; });
+    };
     // Asked again (at most every 30 s) whenever the menu shows without it:
     // one missed answer at start-up (Wi-Fi or Home Assistant blinking) used
     // to hide Speakers until the app restarted, days later on a dedicated phone.
@@ -1376,6 +1390,7 @@ export class UI {
       list.total = rows.length;
       list.sel = Math.min(list.sel, rows.length - 1);
       render(view);
+      findTv();
       findSpeakers();
     };
     return list;
