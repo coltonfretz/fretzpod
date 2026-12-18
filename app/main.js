@@ -369,9 +369,17 @@ if ('serviceWorker' in navigator && window.isSecureContext && location.hostname 
   let fresh = false;
   // The very first install takes over too (claim), but that's not news.
   let had = !!navigator.serviceWorker.controller;
+  // A page opened over the network is already the new version even while the
+  // old sw.js still controls it; the new one taking over just after isn't news
+  // either (it made a needless reload on the next return, seen 2026-12-18).
+  // Its cache is named for its version (sw.js CACHE, build.py __BUILD__).
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (had) { fresh = true; log('a new version is ready'); }
+    const was = had;
     had = true;
+    if (!was) return;
+    caches.keys().then((keys) => keys.some((k) => k.startsWith(`fretzpod-shell-${api.VERSION}-`)))
+      .catch(() => false)
+      .then((same) => { if (!same) { fresh = true; log('a new version is ready'); } });
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
