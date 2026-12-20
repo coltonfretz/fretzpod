@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -247,8 +247,12 @@ const on_albums = (start, limit) =>
 // Every album in one go, for Cover Flow (which sorts them itself; see there).
 // ChildCount (songs per album) lets Cover Flow leave out one-song "albums".
 const on_allAlbums = () => items({ IncludeItemTypes: 'MusicAlbum', EnableImages: 'false', Fields: 'ChildCount' });
+// Not SortName: a song's SortName is "0001 - 0003 - Title" (disc, track,
+// title; Jellyfin's Audio.CreateSortName), so that list ran A-Z through every
+// track 1, then again through every track 2 (issue #1). Name, with artist and
+// album to break ties, so pages don't overlap and repeat songs.
 const on_songs = (start, limit) =>
-  items({ IncludeItemTypes: 'Audio', SortBy: 'SortName', StartIndex: start, Limit: limit });
+  items({ IncludeItemTypes: 'Audio', SortBy: 'Name,AlbumArtist,Album', StartIndex: start, Limit: limit });
 const on_albumSongs = (albumId) =>
   items({ ParentId: albumId, IncludeItemTypes: 'Audio', SortBy: 'ParentIndexNumber,IndexNumber,SortName' });
 const on_artistAlbums = (artistId) =>
@@ -648,4 +652,4 @@ export const addToPlaylist = (playlistId, ids) => OFFLINE ? Promise.reject(new E
   request(`/Playlists/${playlistId}/Items?` + qs({ userId: session.userId, ids: ids.join(',') }), { method: 'POST' });
 
 const on_favoriteSongs = () =>
-  items({ IncludeItemTypes: 'Audio', Filters: 'IsFavorite', SortBy: 'SortName', Limit: 3000 });
+  items({ IncludeItemTypes: 'Audio', Filters: 'IsFavorite', SortBy: 'Name,AlbumArtist,Album', Limit: 3000 });   // not SortName: see on_songs
