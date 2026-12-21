@@ -377,7 +377,15 @@ if ('serviceWorker' in navigator && window.isSecureContext && location.hostname 
     const was = had;
     had = true;
     if (!was) return;
-    caches.keys().then((keys) => keys.some((k) => k.startsWith(`fretzpod-shell-${api.VERSION}-`)))
+    // This fires while the new worker is still activating, before it has
+    // deleted the old version's cache: looked at then, the old name was always
+    // there, so no update was ever news (0.39.4 to 1.0.1). Wait it out first.
+    const sw = navigator.serviceWorker.controller;
+    const active = new Promise((done) => {
+      if (!sw || sw.state === 'activated') { done(); return; }
+      sw.addEventListener('statechange', () => { if (sw.state === 'activated') done(); });
+    });
+    active.then(() => caches.keys()).then((keys) => keys.some((k) => k.startsWith(`fretzpod-shell-${api.VERSION}-`)))
       .catch(() => false)
       .then((same) => { if (!same) { fresh = true; log('a new version is ready'); } });
   });

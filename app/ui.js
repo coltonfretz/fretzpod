@@ -1340,6 +1340,13 @@ export class UI {
     // shows without it, until Jellyfin answers either way: a missed answer at
     // start-up used to hide TV until the app restarted (0.39.3). Settled by a
     // yes, an "off", or a 404 (no plugin); not by a network error or a 5xx.
+    // A row that turns up late goes in above the highlight without moving it
+    // to another row: center would open something the person didn't pick.
+    const insertRow = (at, row) => {
+      rows.splice(at, 0, row);
+      if (list.sel >= at) list.sel++;
+      list.total = rows.length;
+    };
     let tvAsked = 0;
     let tvAsking = false;
     let tvSettled = false;
@@ -1350,7 +1357,7 @@ export class UI {
       api.request('/Tuner/tv').then((d) => {
         tvSettled = true;
         if (!d?.enabled || rows.some((r) => r.label === 'TV')) return;
-        rows.splice(1, 0, { label: 'TV', arrow: true, select: (ui) => ui.push(ui.tv()) });
+        insertRow(1, { label: 'TV', arrow: true, select: (ui) => ui.push(ui.tv()) });
         if (this.top === list) this.render();
       }, (e) => { if (/^4\d\d /.test(e.message)) tvSettled = true; })
         .finally(() => { tvAsking = false; });
@@ -1366,7 +1373,7 @@ export class UI {
       spAsking = true;
       listSpeakers().then((sps) => {
         if (!sps.length || rows.some((r) => r.label === 'Speakers')) return;
-        rows.splice(rows.findIndex((r) => r.label === 'Settings'), 0,
+        insertRow(rows.findIndex((r) => r.label === 'Settings'),
           { label: 'Speakers', arrow: true, select: (ui) => ui.push(ui.speakers(sps)) });
         if (this.top === list) this.render();
       }).finally(() => { spAsking = false; });
@@ -2343,6 +2350,7 @@ export class UI {
         { label: 'Check Now', select: (ui) => { if (busy()) ui.toast('One moment'); else update.check(); } },
         { label: 'Later', select: (ui) => { update.later(); ui.back(); } },
       ],
+      start: s().state === 'available' || s().state === 'allow' ? 2 : 0,   // Install Now, when there's something to install
     });
     const news = (e) => {
       this.refresh(list);
