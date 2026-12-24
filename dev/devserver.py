@@ -27,6 +27,7 @@ import urllib.request
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
 JELLYFIN = os.environ["JF_URL"].rstrip("/")
 TOKEN = os.environ["JF_TOKEN"]
+DJ = os.environ.get("DJ_URL", "").rstrip("/")   # a dj/dj.py running somewhere, for DJ Mode
 AUTH = f'MediaBrowser Client="Fretzpod-dev", Device="dev", DeviceId="fretzpod-dev", Version="dev", Token="{TOKEN}"'
 
 # Same policy as nginx/default.conf, with Jellyfin reached through /jf here,
@@ -56,7 +57,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         sys.stderr.write("%s %s\n" % (self.command, self.path.split("?")[0]))
 
     def do_GET(self):
-        if self.path.startswith("/jf/"):
+        if self.path.startswith("/jf/") or (DJ and self.path.startswith("/dj/api/")):
             return self.proxy()
         return super().do_GET()
 
@@ -69,7 +70,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if self.path.startswith("/jf/"):
+        if self.path.startswith("/jf/") or (DJ and self.path.startswith("/dj/api/")):
             return self.proxy()
         self.send_error(405)
 
@@ -79,7 +80,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def proxy(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
-        req = urllib.request.Request(JELLYFIN + self.path[3:], data=body, method=self.command)
+        url = DJ + self.path if self.path.startswith("/dj/") else JELLYFIN + self.path[3:]
+        req = urllib.request.Request(url, data=body, method=self.command)
         req.add_header("Authorization", AUTH)
         if body:
             req.add_header("Content-Type", self.headers.get("Content-Type", "application/json"))

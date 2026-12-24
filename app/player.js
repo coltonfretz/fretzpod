@@ -11,6 +11,11 @@
 // The stream is a series of "segments", one per song played, each appended
 // after the last. A segment points at a queue index, so Repeat One is just the
 // same index appended again, and Repeat All wraps to index 0.
+//
+// DJ Mode (dj.js; DESIGN.md "DJ Mode"): two songs can't overlap here, so the
+// server mixes the end of one into the start of the next, and that blend goes
+// into the stream between them (pump, placeBlend). Everything about it is
+// optional: with no blend in time, the songs just follow each other.
 import * as api from './api.js';
 import { Mp4Muxer } from './mp4mux.js';
 import { log, newId, screenOffNote, Emitter } from './util.js';
@@ -61,6 +66,8 @@ const VOLUME_WORKS = (() => { const a = document.createElement('audio'); a.volum
 
 const KEEP_AHEAD = 90;   // seconds appended past the playhead
 const KEEP_BEHIND = 60;  // seconds kept behind it; older audio is trimmed
+const BLEND_WAIT = 20000;   // ms a blend may take before the songs just follow each other
+const BLEND_ROOM = 5;       // seconds before a blend from when Up Next changes go after it
 const RETRIES = 2;          // for a song the server answered with an error
 const OFFLINE_WAIT_MAX = 30000;   // ms between tries while the server can't be reached
 // Fetched audio waiting its turn (s.chunks) is held to this many bytes; past it
@@ -81,6 +88,8 @@ const ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 1600
 
 export class Player extends Emitter {
   // opts.bitrate(): bits/s to ask Jellyfin for; opts.repeat(): 'off'|'one'|'all'
+  // opts.join(a, b): how DJ Mode takes song a into b, or null; opts.blend(a, b,
+  // signal): that blend's audio
   constructor(audio, opts) {
     super();
     this.el = audio;
@@ -128,7 +137,11 @@ export class Player extends Emitter {
   fresh() {
     return {
       ms: null, sb: null, url: null,
-      segs: [],          // {qi, ps, offset, start, done, failed}
+      // {qi, ps, offset, start, done, failed}, and around a blend: the song
+      // before has `end`, the one after `cut` and `shown` (placeBlend)
+      segs: [],
+      blend: null,       // {join, data, placed}: a blend about to go in
+      more: undefined,   // the last segment needs fetching from this second on
       cur: -1,           // segment being heard
       chunks: [],        // fetched audio waiting to be appended: {seg, data}
       queued: 0,         // bytes in chunks (CHUNK_CAP)
@@ -197,7 +210,9 @@ export class Player extends Emitter {
     const s = this.s;
     let k = Math.max(s.cur, 0) + 1;          // first segment after the one heard
     const nx = s.segs[k];
-    if (nx?.start !== undefined && this.el.currentTime >= nx.start - 1.5) k++;
+    // Dropping a blended song also puts back the end of the one before it
+    // (dropAhead), which takes a moment to fetch: hence more room.
+    if (nx?.start !== undefined && this.el.currentTime >= (nx.cut !== undefined ? nx.cut - BLEND_ROOM : nx.start - 1.5)) k++;
     return k;
   }
 
@@ -208,13 +223,36 @@ export class Player extends Emitter {
     const s = this.s;
     if (s.basic) return;                     // finished() picks the next song when this one ends
     const drop = s.segs.splice(this.keptSegs());
+    const last = s.segs[s.segs.length - 1];
+    if (s.blend && !s.blend.placed) s.blend = null;
+    if (last) last.asked = false;            // a new next song may have a blend of its own
     if (!drop.length) return;
+    s.more = undefined;
+    s.blend = null;
     for (const d of drop) d.dropped = true;
     s.chunks = s.chunks.filter((c) => !c.seg.dropped);
     if (s.fetching) { s.abort?.abort(); s.fetching = false; }
     // Audio already appended for them comes off the end; pump() does it once
     // the buffer is free, then lines the next append up where it started.
-    if (drop[0].start !== undefined) s.trimFrom = drop[0].start;
+    if (drop[0].cut !== undefined) {
+      // It was blended in, so the end of the song before it is gone from the
+      // stream. That song now plays to its own end: fetch the rest of it.
+      s.trimFrom = drop[0].cut;
+      last.done = false;
+      last.end = undefined;
+      s.more = last.offset + (drop[0].cut - last.start);
+    } else if (drop[0].start !== undefined) s.trimFrom = drop[0].start;
+  }
+
+  // DJ Mode on the song playing (ui.js): it plays on, and these come after it
+  // in place of whatever was up next.
+  follow(items, refill) {
+    const at = this.keptQi() + 1;
+    this.dropAhead();
+    this.queue.splice(at, this.queue.length, ...items);
+    this.refill = refill;
+    this.reopen();
+    this.emit('song');                       // "1 of 12" on Now Playing
   }
 
   // ---------- Up Next (ui.js UpNext) ----------
@@ -287,7 +325,8 @@ export class Player extends Emitter {
     if (!this.playing) return;
     sec = Math.max(0, Math.min(sec, this.duration() - 1));
     const seg = this.s.segs[this.s.cur];
-    if (seg?.start !== undefined && sec >= seg.offset) {
+    // (Past `end` the stream holds the blend, not this song.)
+    if (seg?.start !== undefined && sec >= seg.offset && !(seg.start + (sec - seg.offset) >= seg.end - 0.5)) {
       const t = seg.start + (sec - seg.offset);
       const b = this.s.sb ? this.s.sb.buffered : this.el.seekable;
       for (let i = 0; i < b.length; i++) {
@@ -475,7 +514,8 @@ export class Player extends Emitter {
       // end of what's buffered is the same spot, as appends are back to back.
       const first = c.seg.start === undefined;
       if (first) c.seg.start = streamType.mux ? this.bufferedEnd() : s.sb.timestampOffset;
-      if (first && !streamType.mux && streamType.codec === 'aac' && this.trimGaps) this.trimEdges(c);
+      // c.from: the first bytes of a fetch, and the second of the song they start at.
+      if (c.from !== undefined && !streamType.mux && streamType.codec === 'aac' && this.trimGaps) this.trimEdges(c);
       try {
         s.sb.appendBuffer(c.data);
       } catch (e) {
@@ -486,17 +526,106 @@ export class Player extends Emitter {
       }
       return;
     }
+    if (s.blend) { this.placeBlend(); return; }
     if (s.fetching || s.growing) return;
     const last = s.segs[s.segs.length - 1];
     if (!last) { this.fetchSeg(s.first.qi, s.first.offset); return; }
+    if (s.more !== undefined) { const from = s.more; s.more = undefined; this.fetchSeg(last.qi, from, 1); return; }
     if (!last.done) return;
     const q = this.nextQi(last);
-    if (q !== null) { this.fetchSeg(q, 0); return; }
+    if (q !== null) {
+      const join = last.asked ? null : this.joinTo(last, q);
+      if (join) this.fetchBlend(last, join); else this.fetchSeg(q, 0);
+      return;
+    }
     if (this.refill) { this.grow().then(() => this.pump()); return; }
     if (!s.ended) {
       s.ended = true;
       try { s.ms.endOfStream(); } catch { /* already closed */ }
     }
+  }
+
+  // ---------- blends (DJ Mode) ----------
+
+  // How the last song in the stream blends into queue index q, or null. Only
+  // with raw AAC: the blend has to land on the exact sample, and the append
+  // window that does it (trimEdges) isn't there for the other formats.
+  joinTo(last, q) {
+    if (!this.opts.join || last.failed || last.start === undefined || !this.trimGaps
+      || streamType.mux || streamType.codec !== 'aac') return null;
+    const join = this.opts.join(this.queue[last.qi]?.Id, this.queue[q]?.Id);
+    // Not if this song started past it, or the music is nearly there.
+    return join && join.to > last.offset + 1 && this.cutAt(last, join) > this.el.currentTime + 3 ? join : null;
+  }
+
+  // Where in the stream a song leaves for a blend.
+  cutAt(seg, join) { return seg.start + (join.to - seg.offset); }
+
+  async fetchBlend(last, join) {
+    const s = this.s;
+    const gen = this.gen;
+    last.asked = true;
+    s.fetching = true;
+    const ctrl = new AbortController();
+    s.abort = ctrl;
+    const timer = setTimeout(() => ctrl.abort(), BLEND_WAIT);
+    let data = null;
+    try {
+      data = await this.opts.blend(this.queue[last.qi].Id, join.next, ctrl.signal);
+    } catch (e) {
+      if (gen === this.gen && s.abort === ctrl) log(`no blend: ${e.name === 'AbortError' ? 'took too long' : e.message}`);
+    }
+    clearTimeout(timer);
+    // Called off (dropAhead) or a new stream: someone else is in charge now.
+    if (gen !== this.gen || s.abort !== ctrl || !s.fetching) return;
+    s.fetching = false;
+    if (data?.length) s.blend = { join, data, placed: false };
+    this.pump();
+  }
+
+  // Puts a blend in, in two steps with the buffer free for each: cut the last
+  // song off where the blend takes over, then append the blend there. The song
+  // after it is then fetched from where the blend leaves it (s.more).
+  // Until the cut nothing is lost: the last song is in the stream whole, so a
+  // blend that's late or no longer wanted is dropped and the song plays out.
+  placeBlend() {
+    const s = this.s;
+    const { join, data, placed } = s.blend;
+    const last = s.segs[s.segs.length - 1];
+    if (!placed) {
+      const cut = this.cutAt(last, join);
+      const q = this.nextQi(last);
+      if (q === null || this.queue[q].Id !== join.next || this.el.currentTime > cut - 2 || this.bufferedEnd() < cut) {
+        s.blend = null;
+        this.pump();
+        return;
+      }
+      try { s.sb.remove(cut, Infinity); } catch (e) {
+        log(`blend: ${e.name}`);
+        s.blend = null;
+        return;                              // the next tick goes on without it
+      }
+      s.blend.placed = true;
+      last.end = cut;
+      // `shown`: Now Playing changes halfway through the blend.
+      s.segs.push({ qi: q, ps: newId(), offset: join.from, start: cut + join.dur, cut, shown: cut + join.dur / 2, done: false, failed: false });
+      return;
+    }
+    try {
+      s.sb.abort();
+      s.sb.timestampOffset = last.cut - join.lead;
+      s.sb.appendWindowStart = last.cut;
+      s.sb.appendWindowEnd = last.cut + join.dur;
+      s.sb.appendBuffer(data);
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') return;   // full: again on the next tick
+      log(`blend: ${e.name}`);
+      // The song before is cut already: carry on with the next one from there.
+      last.shown = last.start = last.cut;
+    }
+    s.blend = null;
+    s.more = last.offset;
+    log(`blending into ${last.qi + 1}`);
   }
 
   // Gapless: sets up the append window for a song's first raw-AAC bytes (see
@@ -510,13 +639,18 @@ export class Player extends Emitter {
     const rate = d.length > 3 && d[0] === 0xff ? ADTS_RATES[(d[2] >> 2) & 0xf] : 0;
     if (!rate) return;
     // Where the last song's kept audio ends (its trimmed padding doesn't count).
-    const at = s.sb.buffered.length ? this.bufferedEnd() : c.seg.start;
-    c.seg.start = at;
+    // A song that carries on (after a blend, or picked up again) has its spot.
+    const at = c.first ? (s.sb.buffered.length ? this.bufferedEnd() : c.seg.start) : c.seg.start + (c.from - c.seg.offset);
+    if (c.first) c.seg.start = at;
     const item = this.queue[c.seg.qi];
-    const len = (item?.RunTimeTicks || 0) / 1e7 - (c.seg.offset || 0);
+    const len = (item?.RunTimeTicks || 0) / 1e7 - c.from;
+    // Jellyfin starts a song partway in to the sample. The phone's own copy
+    // starts at the next whole frame (Library.java offsetFor), up to 23 ms late.
+    const late = !c.first && item && api.isStored(item.Id) && c.from > 0
+      ? Math.ceil(+c.from.toFixed(3) * rate / 1024 - 1e-6) * 1024 / rate - c.from : 0;
     try {
       s.sb.abort();
-      s.sb.timestampOffset = at - PRIMING_SAMPLES / rate;
+      s.sb.timestampOffset = at + late - PRIMING_SAMPLES / rate;
       s.sb.appendWindowStart = at;
       if (len > 1) s.sb.appendWindowEnd = at + len;
     } catch (e) {
@@ -541,6 +675,7 @@ export class Player extends Emitter {
     const ctrl = new AbortController();
     s.abort = ctrl;
     let bytes = 0;
+    let started = false;
     try {
       if (attempt) seg.ps = newId();   // a fresh transcode, not the one that broke off
       const url = api.songStreamUrl(item, seg.ps, {
@@ -559,7 +694,8 @@ export class Player extends Emitter {
         bytes += value.length;
         const data = mux ? mux.push(value) : value;
         if (!data.length) continue;   // muxer waiting for the rest of a frame
-        s.chunks.push({ seg, data });
+        s.chunks.push(started ? { seg, data } : { seg, data, from: offset, first: seg.start === undefined });
+        started = true;
         s.queued += data.length;
         this.pump();
         while (s.queued > CHUNK_CAP) {
@@ -628,13 +764,13 @@ export class Player extends Emitter {
     const t = this.el.currentTime;
     let j = s.cur;
     for (let i = s.cur + 1; i < s.segs.length; i++) {
-      if (s.segs[i].start !== undefined && t >= s.segs[i].start) j = i;
+      if (s.segs[i].start !== undefined && t >= (s.segs[i].shown ?? s.segs[i].start)) j = i;
     }
     if (j === s.cur) return;
     s.cur = j;
     const seg = s.segs[j];
     this.index = seg.qi;
-    const late = t - seg.start;
+    const late = t - (seg.shown ?? seg.start);
     log(`playing ${seg.qi + 1}/${this.queue.length}${late > 2 ? `, noticed ${Math.round(late)} s late` : ''}${screenOffNote()}`);
     this.showMetadata();
     this.emit('song');
@@ -758,7 +894,9 @@ export class Player extends Emitter {
         position: this.position() || 0,
         // Whether the Wi-Fi lock is needed (MediaService hold): not while this
         // song and the next both come from the phone's own library.
-        net: this.needsNet(this.index) || this.needsNet(this.index + 1),
+        // A blend always comes from the server.
+        net: this.needsNet(this.index) || this.needsNet(this.index + 1)
+          || !!this.opts.join?.(item.Id, this.queue[this.index + 1]?.Id),
       }));
     } catch { /* app too old for this */ }
   }

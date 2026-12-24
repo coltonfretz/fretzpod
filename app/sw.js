@@ -28,9 +28,9 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
-  // Speaker state, song links and the score boards are live; never keep or
-  // serve copies.
-  if (url.pathname.startsWith('/speakers/') || url.pathname.startsWith('/scores/')) return;
+  // Speaker state, song links, the score boards and DJ Mode are live; never
+  // keep or serve copies.
+  if (/^\/(speakers|scores|dj)\//.test(url.pathname)) return;
   // The network gets NET_WAIT_MS before a saved copy is used instead
   // (2026-12-05, review): a connection that's up but going nowhere (hotel
   // Wi-Fi before its sign-in page, one bar) left the app's files waiting on

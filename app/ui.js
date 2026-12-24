@@ -23,6 +23,7 @@ import { COURSES } from './golf-holes.js';
 import { CoverFlow } from './coverflow.js';
 import { TIMER_CHOICES } from './alarms.js';
 import * as genius from './genius.js';
+import * as dj from './dj.js';
 
 // The games and the TV screen load the first time one is opened (0.35.2):
 // ~140 KB of code the start-up used to parse and run for nothing. The
@@ -1064,7 +1065,11 @@ export class UI {
   closeMenus() {
     let shut = false;
     while (this.top?.overlay) { this.stack.pop(); shut = true; }
-    if (shut) this.render();
+    if (!shut) return;
+    // Now Playing keeps its page between renders, and the box with it: DJ Mode
+    // on the song playing left the menu up, as nothing else redrew the page.
+    this.view.querySelectorAll(':scope > .hm, :scope > .hm-scrim').forEach((n) => n.remove());
+    this.render();
   }
 
   // A short note over the screen ("Playing Next"), gone after a moment.
@@ -1325,6 +1330,7 @@ export class UI {
       { label: 'Settings', arrow: true, select: (ui) => ui.push(ui.settings()) },
       { label: 'Shuffle Songs', select: (ui) => ui.shuffleSongs() },
     ];
+    const djRow = { label: 'DJ Mode', select: (ui) => ui.djMode() };
     const nowPlaying = { label: 'Now Playing', arrow: true, select: (ui) => ui.push(new NowPlaying(p)) };
     const upNext = { label: 'Up Next', arrow: true, select: (ui) => ui.push(new UpNext(ui)) };
     // Sleep Mode by hand (sleep.js), when it's on in Settings.
@@ -1378,9 +1384,18 @@ export class UI {
         if (this.top === list) this.render();
       }).finally(() => { spAsking = false; });
     };
+    // DJ Mode, under Shuffle Songs, while its helper is there (dj.js).
+    const findDj = () => {
+      dj.look().then((yes) => {
+        if (!yes || rows.includes(djRow)) return;
+        insertRow(rows.findIndex((r) => r.label === 'Shuffle Songs') + 1, djRow);
+        if (this.top === list) this.render();
+      });
+    };
     // The Now Playing row only exists while something is queued, like the iPod.
     const render = list.render.bind(list);
     list.render = (view) => {
+      if (!dj.ready() && rows.includes(djRow)) rows.splice(rows.indexOf(djRow), 1);
       const has = rows.includes(nowPlaying);
       if (p.playing && !has) rows.push(nowPlaying);
       if (!p.playing && has) rows.splice(rows.indexOf(nowPlaying), 1);
@@ -1398,6 +1413,7 @@ export class UI {
       list.sel = Math.min(list.sel, rows.length - 1);
       render(view);
       findTv();
+      findDj();
       findSpeakers();
     };
     return list;
@@ -1772,6 +1788,22 @@ export class UI {
     }).catch((e) => log(`shuffle: ${e.message}`));
   }
 
+  // DJ Mode (dj.js), from a song or from one it picks. np: from the song
+  // playing, which plays on.
+  djMode(seed = null, np = false) {
+    const speaker = !!this.player.speaker;
+    dj.set(seed, { speaker }).then(({ items, refill }) => {
+      if (seed && items.length < 2) { this.toast('Not enough songs like this one'); return; }
+      if (!items.length) return;
+      if (np && this.player.current?.Id === seed.Id) { this.player.follow(items, refill); this.toast('DJ Mode'); return; }
+      this.player.play(items, 0, { refill });
+      this.showNowPlaying();
+    }).catch((e) => {
+      log(`dj mode: ${e.message}`);
+      this.toast(seed && e.status === 404 ? 'Not enough songs like this one' : "Couldn't start DJ Mode");
+    });
+  }
+
   // ctx: where the list is ({albumId} inside an album, {artistId} under an
   // artist), so the hold menu leaves out "Go to" the place you're already in.
   songRows(items, withArtist = true, ctx = {}) {
@@ -1826,7 +1858,7 @@ export class UI {
         ctx.np.setFav(fav.on !== true);
       },
     };
-    const rows = [...(ctx.np ? [] : this.queueRows(one)), this.geniusRow(s), this.playlistRow(one), fav];
+    const rows = [...(ctx.np ? [] : this.queueRows(one)), this.geniusRow(s), this.djRow(s, ctx), this.playlistRow(one), fav];
     rows.push(...this.goRows(s, ctx), this.infoRow(s));
     const menu = new HoldMenu(s.Name, { rows });
     const show = (on) => { fav.on = on; fav.label = on ? 'Remove from Favorites' : 'Add to Favorites'; };
@@ -1929,6 +1961,11 @@ export class UI {
         }).catch((e) => { log(`genius: ${e.message}`); ui.toast("Couldn't make a Genius list"); });
       },
     };
+  }
+
+  djRow(s, ctx) {
+    if (!dj.ready()) return null;
+    return { label: 'DJ Mode', select: (ui) => { ui.closeMenus(); ui.djMode(s, !!ctx.np); } };
   }
 
   // Add to Playlist: the person's playlists, in the same box.
@@ -2368,7 +2405,7 @@ export class UI {
     return new List('Sign Out', {
       rows: [
         { label: 'Cancel', select: (ui) => ui.back() },
-        { label: 'Sign Out', select: () => { this.player.stop(); genius.clearAll(); api.signOut(); } },
+        { label: 'Sign Out', select: () => { this.player.stop(); genius.clearAll(); dj.forget(); api.signOut(); } },
       ],
     });
   }

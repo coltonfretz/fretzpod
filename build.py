@@ -38,7 +38,7 @@ site.json (see examples/site.json):
   serverName   "Sign in to <serverName>"
   purpleName   Settings > Body name for the purple body (default "Purple")
   jellyfin     {"default": URL, "byHost": {"host[:port]": URL}}
-  helpers      optional {"resolver": DNS IP, "speakers": URL, "scores": URL}
+  helpers      optional {"resolver": DNS IP, "speakers": URL, "scores": URL, "dj": URL}
   namespace    Kubernetes only, used by deploy.sh
   prizesOpenFor optional [{"server": https URL, "user": Jellyfin username}]
                accounts that get every prize body open (bodies.js). --app also reads this one key from
@@ -182,7 +182,8 @@ conf = (conf.replace("__JELLYFIN_MAP__", "\n".join(rows))
             .replace("__RESOLVER__", helpers.get("resolver") or "127.0.0.11"))
 
 STUB = {"speakers": "    location /speakers/ { return 404; }",
-        "scores": "    location /scores/api/ { return 404; }"}
+        "scores": "    location /scores/api/ { return 404; }",
+        "dj": "    location /dj/api/ { return 404; }"}
 for name, stub in STUB.items():
     block = re.compile(rf"    # BEGIN {name}\n.*?    # END {name}", re.S)
     url = helpers.get(name)

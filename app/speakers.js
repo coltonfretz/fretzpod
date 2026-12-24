@@ -95,7 +95,7 @@ class SpeakerPlayer extends Emitter {
       index: this.index, base: this.base, sent: this.sent, loadedAt: this.loadedAt, session: this.session,
       serverTops: this.serverTops,
       // Shuffle Songs keeps topping itself up with random songs.
-      random: !!this.refill,
+      random: !!this.refill && !this.refill.dj,
     }));
   }
 
@@ -259,7 +259,7 @@ class SpeakerPlayer extends Emitter {
     this.rev = null;
     const token = this.session;
     return call('play', { speaker: this.speaker.id, ids, start: qi - this.base, offset, alone,
-      session: token, by: 'phone', all, base: this.base - from, random: !!this.refill })
+      session: token, by: 'phone', all, base: this.base - from, random: !!this.refill && !this.refill.dj })
       .then((r) => {
         // Newer service: it keeps the speaker topped up (and an endless shuffle going) itself.
         if (r && r.topsUp && this.session === token) { this.serverTops = true; this.save(); }
@@ -669,6 +669,13 @@ export class Output extends Emitter {
     if (id === this.looping) return;
     this.looping = id;
     this.emit('state');
+  }
+  // DJ Mode from the song playing: it plays on and the set follows. A speaker
+  // gets the whole list again, at the same spot.
+  follow(items, refill) {
+    this.loop = null;
+    if (this.p === this.phone) { this.phone.follow(items.slice(1), refill); return; }
+    this.p.play(items, 0, { refill, offset: this.p.position() });
   }
   playNext(items) { return this.p.playNext(items); }
   playLater(items) { return this.p.playLater(items); }

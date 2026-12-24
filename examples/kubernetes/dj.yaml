@@ -1,0 +1,172 @@
+# fretzpod-dj: DJ Mode. See DESIGN.md, "DJ Mode", and dj/dj.py. Optional: copy to
+# site/dj.yaml to deploy it, and set helpers.dj in site.json.
+#
+# Yours to fill in: MEDIA and the music volume (mounted at the same path Jellyfin
+# sees it), and a Secret `fretzpod-dj` with a Jellyfin API key as JF_KEY.
+#
+# Two pods share one volume and the code (ConfigMap `fretzpod-dj-code`, deploy.sh):
+#
+# - The CronJob hears new songs every night. It has the Jellyfin key and the
+#   internet, and nothing can call it. It also puts Python's numpy and scipy, and
+#   ffmpeg, on the volume (/data/usr): stock Alpine packages, so there's no image to build.
+# - The Deployment answers the app. No key, no internet (network policy), not root,
+#   and the volume and the music are read-only to it. Blends sit in an emptyDir.
+#
+# First time: the Deployment waits for /data/usr, so apply this, then
+#   kubectl -n fretzpod create job dj-first --from=cronjob/fretzpod-dj
+# The first run hears the whole library (~2 hours for 9,000 songs); DJ Mode shows
+# up in the app once 50 songs are in and gets better as it goes.
+#
+# Both pods use the one volume, so on a ReadWriteOnce volume they share a node.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fretzpod-dj
+  namespace: fretzpod
+spec:
+  accessModes: [ReadWriteOnce]
+  # storageClassName: local-path   # or leave out for the cluster default
+  resources:
+    requests: {storage: 2Gi}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fretzpod-dj
+  namespace: fretzpod
+spec:
+  schedule: "30 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 259200
+      template:
+        metadata:
+          labels: {app: fretzpod-dj-listen}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+          - name: listen
+            image: alpine:3.24.4
+            command:
+            - sh
+            - -ec
+            - |
+              apk add --no-cache ffmpeg py3-numpy py3-scipy >/dev/null
+              V=$(cat /etc/alpine-release)
+              if [ "$(cat /data/usr/.made 2>/dev/null)" != "$V" ]; then
+                rm -rf /data/usr.new /data/usr.old
+                cp -a /usr /data/usr.new
+                echo "$V" > /data/usr.new/.made
+                [ ! -d /data/usr ] || mv /data/usr /data/usr.old
+                mv /data/usr.new /data/usr
+              fi
+              exec python3 -u /app/dj.py analyze
+            env:
+            - {name: JF_URL, value: "http://jellyfin.media.svc.cluster.local:8096"}
+            - name: JF_KEY
+              valueFrom: {secretKeyRef: {name: fretzpod-dj, key: JF_KEY}}
+            - {name: MEDIA, value: /media/Music/}
+            - {name: WORKERS, value: "4"}
+            - {name: OPENBLAS_NUM_THREADS, value: "1"}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            resources:
+              requests: {cpu: 50m, memory: 256Mi}
+              limits: {cpu: "4", memory: 3Gi}
+            securityContext:
+              allowPrivilegeEscalation: false
+              seccompProfile: {type: RuntimeDefault}
+            volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: media, mountPath: /media, readOnly: true}
+          volumes:
+          - name: code
+            configMap: {name: fretzpod-dj-code}
+          - name: data
+            persistentVolumeClaim: {claimName: fretzpod-dj}
+          - name: media
+            persistentVolumeClaim: {claimName: music}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fretzpod-dj
+  namespace: fretzpod
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: fretzpod-dj}
+  template:
+    metadata:
+      labels: {app: fretzpod-dj}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: dj
+        image: alpine:3.24.4        # same as the CronJob's, whose packages it runs
+        command:
+        - sh
+        - -ec
+        - |
+          until [ -x /data/usr/bin/python3 ]; do echo "waiting for the first night's run"; sleep 10; done
+          export LD_LIBRARY_PATH=/data/usr/lib:/data/usr/lib/pulseaudio PATH=/data/usr/bin:$PATH
+          exec python3 -u /app/dj.py
+        env:
+        - {name: JF_URL, value: "http://jellyfin.media.svc.cluster.local:8096"}
+        - {name: BLENDS, value: /blends}
+        - {name: OPENBLAS_NUM_THREADS, value: "1"}
+        - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+        ports:
+        - {containerPort: 8080, name: http}
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          periodSeconds: 10
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          initialDelaySeconds: 900
+          periodSeconds: 30
+          timeoutSeconds: 5
+        resources:
+          requests: {cpu: 10m, memory: 200Mi}
+          limits: {cpu: "2", memory: 1Gi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: code, mountPath: /app, readOnly: true}
+        - {name: data, mountPath: /data, readOnly: true}
+        - {name: blends, mountPath: /blends}
+        - {name: media, mountPath: /media, readOnly: true}
+      volumes:
+      - name: code
+        configMap: {name: fretzpod-dj-code}
+      - name: data
+        persistentVolumeClaim: {claimName: fretzpod-dj}
+      - name: blends
+        emptyDir: {sizeLimit: 600Mi}
+      - name: media
+        persistentVolumeClaim: {claimName: music}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fretzpod-dj
+  namespace: fretzpod
+spec:
+  selector: {app: fretzpod-dj}
+  ports:
+  - {name: http, port: 8080, targetPort: 8080}

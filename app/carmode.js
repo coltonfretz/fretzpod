@@ -19,6 +19,7 @@
 // (Wake Lock; Chrome only allows it on https, so the home copy relies on the
 // phone's own timeout).
 import * as api from './api.js';
+import * as dj from './dj.js';
 import { settings, repeatMode } from './settings.js';
 import { el, fmt, log, store, prettyGenre, repeatIcon, setRepeatIcon } from './util.js';
 
@@ -219,6 +220,7 @@ export class CarMode {
     return {
       title: 'Car', sel: 0, rows: [
         { label: 'Shuffle Songs', go: () => this.shuffle('Shuffle Songs', (n) => api.randomSongs(n)) },
+        ...(dj.ready() ? [{ label: 'DJ Mode', go: () => this.djMode() }] : []),
         { label: 'Favorites', arrow: false, go: () => this.playList('Favorites', () => api.favoriteSongs(), true) },
         { label: 'Playlists', arrow: true, go: () => this.open('Playlists', () => api.playlists().then((d) => d.Items.map((pl) => ({
           label: pl.Name, go: () => this.playList(pl.Name, () => api.playlistSongs(pl.Id), settings.get('shuffle') === 'songs'),
@@ -246,6 +248,14 @@ export class CarMode {
       if (!d.Items.length) return;
       this.player.play(d.Items, 0, { refill: () => load(SHUFFLE_N).then((r) => r.Items) });
     }).catch((e) => log(`car ${name}: ${e.message}`));
+    this.render('song');
+  }
+
+  djMode() {
+    this.menu = [];
+    dj.set(null, { speaker: !!this.player.speaker }).then(({ items, refill }) => {
+      if (items.length) this.player.play(items, 0, { refill });
+    }).catch((e) => log(`car dj mode: ${e.message}`));
     this.render('song');
   }
 

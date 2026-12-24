@@ -4,7 +4,7 @@
 # the pods whose files changed. Usage: ./deploy.sh [site_dir]  (default: site/)
 #
 # site_dir holds site.json plus the manifests to apply: fretzpod.yaml, and
-# speakers.yaml / scores.yaml for the optional helpers (start from
+# speakers.yaml / scores.yaml / dj.yaml for the optional helpers (start from
 # examples/kubernetes/). A helper without its manifest is simply not deployed.
 #
 # Safe to run any time for phones: they stream from Jellyfin, not from here.
@@ -55,7 +55,7 @@ if [ -f dist/fretzpod.apk ] && [ -f dist/version.json ] \
 fi
 DEPLOYS=(fretzpod)
 manifests=(-f "$SITE/fretzpod.yaml")
-for helper in speakers scores; do
+for helper in speakers scores dj; do
   if [ -f "$SITE/$helper.yaml" ]; then
     python3 -m py_compile "$helper/$helper.py" || fail "$helper/$helper.py doesn't compile"
     cm "fretzpod-$helper-code" --from-file="$helper/$helper.py"
@@ -87,7 +87,7 @@ stamp() {
     -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"fretzpod/inputs\":\"$2\"}}}}}"
 }
 stamp fretzpod "$(cat "$BUILD"/html/* "$BUILD"/vendor/* "$BUILD"/guide/* "$BUILD/default.conf" "$SITE/fretzpod.yaml" "${APK_INPUTS[@]}" | sha256sum | cut -c1-16)"
-for helper in speakers scores; do
+for helper in speakers scores dj; do
   if [ -f "$SITE/$helper.yaml" ]; then
     stamp "fretzpod-$helper" "$(cat "$helper/$helper.py" "$SITE/$helper.yaml" | sha256sum | cut -c1-16)"
   fi

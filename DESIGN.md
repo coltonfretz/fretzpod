@@ -5,7 +5,7 @@ Why Fretzpod works the way it does. The code comments point here by section name
 ## How it fits together
 
 ```
-phone ──► Fretzpod (nginx: static files, plus /speakers/ and /scores/api/ to the optional helpers)
+phone ──► Fretzpod (nginx: static files, plus /speakers/, /scores/api/ and /dj/api/ to the optional helpers)
   │
   └──────► Jellyfin (every music, art and library request, straight from the browser)
 ```
@@ -77,6 +77,7 @@ Gather nothing about listeners that the app doesn't strictly need.
 
 - **No play reporting** to Jellyfin (`/Sessions/Playing*`): listening on Fretzpod never lands in Jellyfin's activity log, play counts or "now playing". Jellyfin still sees the sign-in, the device, and the requests for the songs and art it serves.
 - **Listening history stays on the device** (genius.js, 0.36.0): song ids, times, and played-or-skipped, in localStorage under the account, for Genius and the Top 25 Most Played / Recently Played playlists. Never sent anywhere; Settings > Listening History Off erases it, and so does Sign Out.
+- **DJ Mode** asks the helper for a set by song: it sees the song a set starts from and the ones not to repeat, while it answers, and keeps none of it.
 - nginx keeps no access log, so no visitor addresses or requests are recorded.
 - The app's own log (Settings > About > Log) holds no song names, and Sign Out wipes it.
 - No analytics, no CDNs, no outside requests (the Content Security Policy enforces it).
@@ -107,7 +108,7 @@ Sonos --PUBLIC_BASE/speakers/audio/<signed link>--> nginx --> fretzpod-speakers 
 
 - `fretzpod-speakers` (stdlib Python) holds the Home Assistant token and its own Jellyfin key, so neither reaches a phone or a speaker.
 - **Only allowed accounts.** It checks the phone's own Jellyfin sign-in (`/Users/Me`) against `ALLOWED_USERS`. Anyone else gets "not allowed" and never sees a Speakers menu.
-- **From the Android app too.** The app's pages have no site behind them, so it calls a site's helpers at the site's full address (`site.json` `android.url`), only while signed in to that site's Jellyfin (`api.js` `helperBase`). nginx gives the app's origin (`https://appassets.androidplatform.net`) CORS headers on `/speakers/api/` and `/scores/api/` only and answers their preflight. High Scores comes along the same way.
+- **From the Android app too.** The app's pages have no site behind them, so it calls a site's helpers at the site's full address (`site.json` `android.url`), only while signed in to that site's Jellyfin (`api.js` `helperBase`). nginx gives the app's origin (`https://appassets.androidplatform.net`) CORS headers on the helpers' `/api/` paths only and answers their preflight. High Scores comes along the same way.
 - **Signed song links, not keys.** A Sonos downloads songs itself, and Home Assistant's history stores every address a speaker played. So the speakers only ever get links like `/speakers/audio/<song>.<mode>.<expiry>.<signature>.flac`: one song, 12 hours, useless for anything else. A speaker left paused on one of these past its 12 hours keeps asking for it about once a second, indefinitely; the helper notices the expired link, finds the speaker sitting on it, and clears that speaker's queue (never one that's playing).
 - Original files where Sonos can play them (MP3, AAC, FLAC up to 48 kHz), with byte ranges so the speaker can seek. Anything else is converted to 320k MP3.
 - Speaker state is read from the speaker itself over UPnP, because Home Assistant's copy can run about 30 s stale when the speakers can't push events back to it. Commands still go through Home Assistant.
@@ -115,6 +116,26 @@ Sonos --PUBLIC_BASE/speakers/audio/<signed link>--> nginx --> fretzpod-speakers 
 - **Play Next on a speaker** goes into the speaker's queue right after the song playing, by asking the speaker where it is and adding at exact positions over UPnP. Home Assistant's own "play next" works from its stale copy, so near a song change it would land a song off.
 - **Grouping from elsewhere.** Home Assistant (or the Sonos app) can add or drop a speaker too. The helper reports which speaker each one follows, so the app keeps its "Living Room + Sunroom" name right. When the lead speaker leaves a group, Sonos hands its queue and spot to a speaker that stays, mid-song; the app notices the lead went quiet while another speaker plays its songs, and follows the music there. Dropping the lead from the Speakers menu works the same way, so neither path restarts the song.
 - On my setup the speakers sit on a separate network that must never reach into the server's, so `PUBLIC_BASE` is Fretzpod's public https address and songs come in from outside like any visitor.
+
+## DJ Mode
+
+Optional (1.1.0). An endless set where each song is blended into the next. `fretzpod-dj` (`dj/dj.py`) does the listening, the picking and the mixing; the app plays the result.
+
+```
+nightly:  music files ──► dj.py analyze ──► songs.db (tempo, beats, key, levels, how it sounds)
+playing:  phone ──/dj/api/set──► songs in order, each with where it hands over to the next
+          phone ──/dj/api/blend/A-B.aac──► A's end mixed into B's start
+stream:   ...A up to the cut │ blend │ B from where the blend leaves it...
+```
+
+- **Why the server mixes.** Overlapping two songs takes two players, and Android won't start the second one with the screen off ("Playback"). So the overlap is made ahead of time and is just more audio in the one stream.
+- **What goes together.** How a song sounds comes first (tone color, brightness, busyness, dynamics, and shared genres), tempo second. In listening tests a perfect beat match between two moods was the worst result, and a plain fade between two that belong together was fine. Each step has to be close, and the whole set stays near its first song, since small steps alone wander from metal to bedroom pop. A song nothing goes with makes a short set, and then it moves somewhere new.
+- **The blend.** If both have a steady beat within 8% in tempo: 8 or 16 beats (3-9 s) on one shared beat grid that slides from A's tempo to B's, one bass at a time. It ends as B reaches its full level, and starts while A is still at its own, so nothing fades for long or into a quiet intro. Otherwise: a 1.8 s hand-over. Where the beats found don't match what's heard at that spot (more than 35 ms), it's a hand-over too.
+- **To the sample.** A stays whole in the stream until its blend has arrived. Then its end is cut off, the blend goes in through an append window without its encoder silence, and B is fetched from the exact spot. Recorded from Chrome and compared with the files, everything sat within 1 ms.
+- **Nothing depends on it.** No blend within 20 s, the helper gone, or the queue changed: the songs follow each other gapless, as always. Play Next after a blend is in the stream takes it out again and fetches the end of the song playing.
+- **Not everywhere.** Blends need the raw AAC stream: Chrome and the Android app. Firefox and iPhone get the same songs in the same order, gapless or nearly. So do speakers, which play their own queue; they're handed 60 songs up front. Offline there's no DJ Mode.
+- **Who sees what.** The helper asks Jellyfin with the phone's own sign-in which songs that person can see, and picks only from those.
+- **Two pods.** The nightly job has the Jellyfin key and the internet, and nothing can call it. The service has neither, runs as nobody, and gets the music and `songs.db` read-only. The job also puts numpy, scipy and ffmpeg on their shared volume, so there's no image to build.
 
 ## High scores
 

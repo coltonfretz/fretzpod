@@ -13,6 +13,7 @@ import { startRemote } from './remote.js';
 import { Eq } from './eq.js';
 import { log } from './util.js';
 import * as genius from './genius.js';
+import * as dj from './dj.js';
 import { applyBodyExtras } from './bodies.js';
 import { Sleep } from './sleep.js';
 import { Alarms } from './alarms.js';
@@ -60,6 +61,8 @@ const repeat = () => repeatMode(player);
 const phone = new Player($('#audio'), {
   bitrate: () => BITRATE[settings.get('quality')],
   repeat,
+  join: dj.join,
+  blend: dj.blend,
 });
 // Everything else talks to `player`: the phone, or a Sonos once one is picked
 // under Speakers (optional, allowed accounts only; speakers.js).

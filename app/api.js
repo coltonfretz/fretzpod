@@ -5,7 +5,7 @@ import { store, newId, log, clearLog } from './util.js';
 import site from './config.js';
 import { Local } from './offline.js';
 
-export const VERSION = '1.0.2';
+export const VERSION = '1.1.0';
 
 // Which Jellyfin this copy talks to. A site build (build.py with a
 // site.json) knows its server: by the address the app was opened at, else
@@ -31,12 +31,12 @@ export let SERVER_NAME = BYOS ? (savedServer()?.name || 'Jellyfin') : site.serve
 // Away from home: Data saver by default. The app build can't tell, so it
 // assumes away (mobile data is the costly mistake).
 export const AWAY = BYOS || location.protocol === 'https:';
-// Fretzpod's own helpers (Speakers, High Scores) run beside a site's
-// server, reached at the page's own /speakers/ and /scores/. The app build
+// Fretzpod's own helpers (Speakers, High Scores, DJ Mode) run beside a site's
+// server, reached at the page's own /speakers/, /scores/ and /dj/. The app build
 // has no site of its own, but if it was built with one (config.js
 // podHelpers, from site.json android.url) and is signed in to that site's
 // Jellyfin, it uses that site's helpers at its full address (nginx lets the
-// app's origin call /speakers/api/ and /scores/api/). Any other server:
+// app's origin call their /api/ paths). Any other server:
 // none. Recomputed when the server changes (useServer).
 const sameServer = (a, b) => !!a && !!b && a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 const helperBase = () => !BYOS ? '/'
@@ -95,7 +95,9 @@ const post = (path, body) => request(path, { method: 'POST', body: JSON.stringif
 // Authorization header so each service can ask Jellyfin who's calling.
 // Errors carry .status (scores.js tells "name taken" from "offline").
 // signal: lets a long-held request (speakers' watch) be called off.
-export async function podCall(base, path, body, signal) {
+export const podCall = (base, path, body, signal) => podFetch(base, path, body, signal).then((r) => r.json());
+export const podBytes = (base, path, signal) => podFetch(base, path, null, signal).then(async (r) => new Uint8Array(await r.arrayBuffer()));
+async function podFetch(base, path, body, signal) {
   if (!HELPERS) { const e = new Error(`no ${base} here`); e.status = 404; throw e; }
   const res = await fetch(`${HELPER_BASE}${base}/api/${path}`, {
     method: body ? 'POST' : 'GET',
@@ -108,7 +110,7 @@ export async function podCall(base, path, body, signal) {
     e.status = res.status;
     throw e;
   }
-  return res.json();
+  return res;
 }
 
 // ---------- which server (app build) ----------
