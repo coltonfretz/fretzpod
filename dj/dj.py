@@ -52,7 +52,7 @@ DB = os.path.join(DATA, "songs.db")
 BLENDS = os.environ.get("BLENDS") or os.path.join(DATA, "blends")
 VER = 1                      # bump when analysis or blends change: songs are heard again
 BLEND_CACHE = 300 * 1024 * 1024
-AUTH_TTL, IDS_TTL = 600, 3600
+AUTH_TTL, IDS_TTL, IDS_KEEP = 600, 3600, 12 * 3600
 MIN_SEC, MAX_SEC = 100, 480
 SET = 12                     # songs that stay near one song; a longer set moves on from its last
 
@@ -578,6 +578,7 @@ def _early(a, b, p):
 # ---------------------------------------------------------------------------
 
 _auth, _ids = {}, {}
+_asking = collections.defaultdict(threading.Lock)
 _auth_lock = threading.Lock()
 
 
@@ -607,16 +608,39 @@ def who(auth):
 
 
 def visible(uid, auth):
-    """Ids of the songs this person's own Jellyfin account shows them."""
-    now = time.time()
-    with _auth_lock:
-        if uid in _ids and _ids[uid][0] > now:
+    """Ids of the songs this person's own Jellyfin account shows them. Asking takes Jellyfin
+    4 s or more, so it's asked ahead (status), and an answer over an hour old is still used
+    while a new one is fetched."""
+    age = time.time() - _ids[uid][0] if uid in _ids else IDS_KEEP
+    if age < IDS_TTL:
+        return _ids[uid][1]
+    if age < IDS_KEEP:
+        look_ahead(uid, auth)
+        return _ids[uid][1]
+    with _asking[uid]:           # one question at a time; whoever waited gets the same answer
+        if uid in _ids and time.time() - _ids[uid][0] < IDS_TTL:
             return _ids[uid][1]
+        return ask_visible(uid, auth)
+
+
+def look_ahead(uid, auth):
+    def run():
+        if _asking[uid].acquire(blocking=False):
+            try:
+                if uid not in _ids or time.time() - _ids[uid][0] >= IDS_TTL:
+                    ask_visible(uid, auth)
+            except Exception as e:
+                log(f"Jellyfin: {type(e).__name__}")
+            finally:
+                _asking[uid].release()
+    threading.Thread(target=run, daemon=True).start()
+
+
+def ask_visible(uid, auth):
     d = jellyfin("/Items?" + urllib.parse.urlencode(dict(
         userId=uid, Recursive="true", IncludeItemTypes="Audio", EnableImages="false", EnableUserData="false", EnableTotalRecordCount="false")), auth, 60)
     ids = {i["Id"] for i in d["Items"]}
-    with _auth_lock:
-        _ids[uid] = (now + IDS_TTL, ids)
+    _ids[uid] = (time.time(), ids)
     return ids
 
 
@@ -662,8 +686,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self.send(200, {"ok": True})
         if self.path == "/dj/api/status":
-            if not who(self.headers.get("Authorization")):
+            auth = self.headers.get("Authorization")
+            uid = who(auth)
+            if not uid:
                 return self.send(403, {"error": "not allowed"})
+            look_ahead(uid, auth)    # the app asks this when it opens
             return self.send(200, {"songs": len(library().songs)})
         m = BLEND.fullmatch(self.path)
         if not m:

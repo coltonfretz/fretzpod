@@ -135,6 +135,7 @@ stream:   ...A up to the cut │ blend │ B from where the blend leaves it...
 - **Nothing depends on it.** No blend within 20 s, the helper gone, or the queue changed: the songs follow each other gapless, as always. Play Next after a blend is in the stream takes it out again and fetches the end of the song playing.
 - **Not everywhere.** Blends need the raw AAC stream: Chrome and the Android app. Firefox and iPhone get the same songs in the same order, gapless or nearly. So do speakers, which play their own queue; they're handed 60 songs up front. Offline there's no DJ Mode.
 - **Who sees what.** The helper asks Jellyfin with the phone's own sign-in which songs that person can see, and picks only from those.
+- **Asked ahead.** Which songs a person can see takes Jellyfin 4 s or more to list, so the helper asks as soon as the app opens (`status`), and keeps the answer.
 - **Two pods.** The nightly job has the Jellyfin key and the internet, and nothing can call it. The service has neither, runs as nobody, and gets the music and `songs.db` read-only. The job also puts numpy, scipy and ffmpeg on their shared volume, so there's no image to build.
 
 ## High scores

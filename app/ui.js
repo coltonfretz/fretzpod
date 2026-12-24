@@ -1073,12 +1073,14 @@ export class UI {
   }
 
   // A short note over the screen ("Playing Next"), gone after a moment.
-  toast(text) {
+  // ms 0: it stays until the next one, or untoast().
+  toast(text, ms = 1600) {
     this.toastEl.textContent = text;
     this.toastEl.classList.add('on');
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('on'), 1600);
+    if (ms) this.toastTimer = setTimeout(() => this.untoast(), ms);
   }
+  untoast() { this.toastEl.classList.remove('on'); }
 
   // The iPod's sideways slide: new screens come in from the right, MENU goes
   // back to the left. The old view animates out on top of the new one.
@@ -1790,18 +1792,24 @@ export class UI {
 
   // DJ Mode (dj.js), from a song or from one it picks. np: from the song
   // playing, which plays on.
+  // Says so right away, and one at a time: a set can take seconds, and with
+  // nothing on screen it got pressed again and again (1.1.1).
   djMode(seed = null, np = false) {
+    if (this.djStarting) return;
+    this.djStarting = true;
+    this.toast('Starting DJ Mode…', 0);
     const speaker = !!this.player.speaker;
     dj.set(seed, { speaker }).then(({ items, refill }) => {
       if (seed && items.length < 2) { this.toast('Not enough songs like this one'); return; }
-      if (!items.length) return;
+      if (!items.length) { this.toast("Couldn't start DJ Mode"); return; }
       if (np && this.player.current?.Id === seed.Id) { this.player.follow(items, refill); this.toast('DJ Mode'); return; }
+      this.untoast();
       this.player.play(items, 0, { refill });
       this.showNowPlaying();
     }).catch((e) => {
       log(`dj mode: ${e.message}`);
       this.toast(seed && e.status === 404 ? 'Not enough songs like this one' : "Couldn't start DJ Mode");
-    });
+    }).finally(() => { this.djStarting = false; });
   }
 
   // ctx: where the list is ({albumId} inside an album, {artistId} under an

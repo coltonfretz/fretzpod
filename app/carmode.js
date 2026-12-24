@@ -253,9 +253,11 @@ export class CarMode {
 
   djMode() {
     this.menu = [];
+    if (this.djStarting) return;
+    this.djStarting = true;
     dj.set(null, { speaker: !!this.player.speaker }).then(({ items, refill }) => {
       if (items.length) this.player.play(items, 0, { refill });
-    }).catch((e) => log(`car dj mode: ${e.message}`));
+    }).catch((e) => log(`car dj mode: ${e.message}`)).finally(() => { this.djStarting = false; });
     this.render('song');
   }
 
