@@ -406,7 +406,7 @@ def play(speaker, ids, start, offset, alone=False, session=None, by=None, all_id
         if not _current(speaker, gen):
             return   # a newer Play came in while this one waited; it wins
         if alone:
-            ha_service("media_player", "unjoin", entity_id=speaker)
+            unjoin(speaker)
         ha_service("media_player", "clear_playlist", entity_id=speaker)
         for link in links[:start + 1]:
             _add(speaker, link)
@@ -647,6 +647,68 @@ def _follows(host):
         except Exception:
             continue
     return None
+
+
+def _lead_of(speaker):
+    """Who takes this speaker's commands right now: the lead of its group, or
+    itself. A follower refuses group volume (UPnP error 701)."""
+    try:
+        return _follows(SPEAKER_HOSTS[speaker]) or speaker
+    except Exception:
+        return speaker
+
+
+# Grouping, one change at a time and checked (2026-12-24). Sonos takes ~3 s to
+# group. An unjoin sent while the join was still going found nothing to undo
+# (HA answered at once), then the join finished: Fretzpod showed one speaker,
+# Sonos played on two, and the volume went to a follower, which refuses it. So
+# joins and unjoins wait their turn, and each is done when the speakers
+# themselves (not HA's copy) say so.
+GROUP_WAIT = 4        # s for Sonos to show a change before trying again
+_group_lock = threading.Lock()
+
+
+def _wait_for(check):
+    end = time.monotonic() + GROUP_WAIT
+    while True:
+        try:
+            if check():
+                return True
+        except Exception:
+            pass   # busy regrouping: ask again
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.25)
+
+
+def _is_alone(speaker):
+    return not _follows(SPEAKER_HOSTS[speaker]) and not any(
+        _follows(h) == speaker for sp, h in SPEAKER_HOSTS.items() if sp != speaker)
+
+
+def join(lead, member):
+    """member plays along with lead."""
+    with _group_lock:
+        done = lambda: _follows(SPEAKER_HOSTS[member]) == lead
+        for _ in range(2):
+            ha_service("media_player", "join", entity_id=lead, group_members=[member])
+            if _wait_for(done):
+                return
+        raise RuntimeError("Sonos didn't group the speakers")
+
+
+def unjoin(speaker):
+    """speaker leaves its group; the others keep playing."""
+    with _group_lock:
+        done = lambda: _is_alone(speaker)
+        ha_service("media_player", "unjoin", entity_id=speaker)
+        if _wait_for(done):
+            return
+        # HA does nothing when its own copy says there's no group. This is the
+        # call it would have made, straight to the speaker.
+        _soap(SPEAKER_HOSTS[speaker], "AVTransport", "BecomeCoordinatorOfStandaloneGroup")
+        if not _wait_for(done):
+            raise RuntimeError("Sonos didn't ungroup the speaker")
 
 
 def state(speaker):
@@ -933,6 +995,8 @@ COMMANDS = {
 
 
 def command(speaker, cmd, value):
+    # The app can be a moment behind on who leads the group.
+    speaker = _lead_of(speaker)
     if cmd == "volume":
         # HA only sets one speaker's own volume; the group volume lives on the
         # group's lead speaker. 0..1 from the app, 0..100 on the speaker.
@@ -1216,10 +1280,10 @@ class Handler(BaseHTTPRequestHandler):
                 member = body.get("member")
                 if member not in SPEAKERS or member == sp:
                     return self.deny()
-                ha_service("media_player", "join", entity_id=sp, group_members=[member])
+                join(sp, member)
                 return self.send_json(200, {"ok": True})
             if self.path == "/speakers/api/unjoin":
-                ha_service("media_player", "unjoin", entity_id=sp)
+                unjoin(sp)
                 return self.send_json(200, {"ok": True})
             if self.path == "/speakers/api/add" and ids:
                 token = body.get("session") if isinstance(body.get("session"), str) else None
