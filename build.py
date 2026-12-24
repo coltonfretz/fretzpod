@@ -13,7 +13,7 @@ differ per site or per deploy, and filling them in here keeps the repo files
 generic and nobody hand-editing them:
 - app/config.js is replaced with the site's settings (server name, which
   Jellyfin each address of the app talks to).
-- sw.js gets __BUILD__ = version + a fingerprint of the app files, so any
+- sw.js (and index.html) gets __BUILD__ = version + a fingerprint of the app files, so any
   change makes phones install a fresh copy (no hand-bumped cache name), and
   __SHELL__ = every app file, so the offline copy never misses a new one.
 - nginx/default.conf gets the same Jellyfin table (for its Content Security
@@ -151,6 +151,12 @@ with open(sw) as f:
 text = text.replace("__BUILD__", f"{version}-{digest.hexdigest()[:10]}").replace("__SHELL__", shell)
 with open(sw, "w") as f:
     f.write(text)
+# The page carries the same mark, so it can tell when it's an old copy (main.js openedOld).
+page_file = os.path.join(html, "index.html")
+with open(page_file) as f:
+    text = f.read()
+with open(page_file, "w") as f:
+    f.write(text.replace("__BUILD__", f"{version}-{digest.hexdigest()[:10]}"))
 
 # ---- the User Guide ----
 guide_page = os.path.join(WEB, "guide", "index.html")

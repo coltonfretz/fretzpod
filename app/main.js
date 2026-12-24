@@ -359,7 +359,7 @@ if (navigator.getBattery) {
 // https, so a plain http copy of the app skips it.
 // The app build carries its files inside the app already.
 if ('serviceWorker' in navigator && window.isSecureContext && location.hostname !== 'localhost' && !api.BYOS) {
-  navigator.serviceWorker.register('sw.js').catch((e) => log(`service worker: ${e.message}`));
+  navigator.serviceWorker.register('sw.js').then(openedOld).catch((e) => log(`service worker: ${e.message}`));
   // The web copy's Software Update (the Android app has update.js). An
   // installed copy can stay open on a phone for days, so a deploy only
   // reached it on a reload. Coming back to it after WEB_LOOK_MS, it asks for
@@ -392,6 +392,30 @@ if ('serviceWorker' in navigator && window.isSecureContext && location.hostname 
       .catch(() => false)
       .then((same) => { if (!same) { fresh = true; log('a new version is ready'); } });
   });
+  // This page itself may be old already: a tab Chrome brought back can come
+  // from its cache (sw.js, no-cache). Once sw.js is up to date, its saved copy
+  // says which version is current. Reloads right away if nothing's going on,
+  // once per version, so it can never go round in circles.
+  async function openedOld(reg) {
+    await reg.update().catch(() => {});
+    const sw = reg.installing || reg.waiting || reg.active;
+    if (!sw) return;
+    if (sw.state !== 'activated') {
+      await new Promise((done) => sw.addEventListener('statechange', () => { if (sw.state === 'activated') done(); }));
+    }
+    const shells = (await caches.keys()).filter((k) => k.startsWith('fretzpod-shell-'));
+    // Both halves: the page can be old with new scripts, or the other way around.
+    const page = `fretzpod-shell-${document.documentElement.dataset.build}`;
+    if (!shells.length || (shells.includes(page) && page.startsWith(`fretzpod-shell-${api.VERSION}-`))) return;
+    fresh = true;
+    const key = 'fp.reloadedFor';
+    if (sessionStorage.getItem(key) === shells[0]) return;
+    log('opened an old copy');
+    // On a later return instead, if anything's going on (typing a password too).
+    if (player.playing || (ui && ui.stack.length > 1) || document.activeElement?.tagName === 'INPUT') return;
+    sessionStorage.setItem(key, shells[0]);
+    location.reload();
+  }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     if (fresh && !player.playing && ui.stack.length === 1) { location.reload(); return; }

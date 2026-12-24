@@ -36,7 +36,11 @@ self.addEventListener('fetch', (e) => {
   // Wi-Fi before its sign-in page, one bar) left the app's files waiting on
   // fetches that take minutes to fail, so the app took that long to open.
   // The late answer still refreshes the saved copy for next time.
-  const net = fetch(e.request).then((res) => {
+  // no-cache: always ask the server whether the file changed (1.1.1). A tab
+  // Chrome brings back after closing it loads "from history", which takes files
+  // from Chrome's own cache without asking, whatever Cache-Control says: every
+  // reopening showed the old version again, for as many versions as went by.
+  const net = fetch(e.request, { cache: 'no-cache' }).then((res) => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return res;
   });
